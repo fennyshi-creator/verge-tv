@@ -34,6 +34,14 @@ class SeekStepTest {
     }
 
     @Test
+    fun scrubberShowsTotalDurationAndHidesAnUnknownLength() {
+        assertEquals("1:30:00", formatPlayerDuration(90 * 60 * 1000L))
+        assertEquals("0:00:01", formatPlayerDuration(1_000L))
+        assertEquals(null, formatPlayerDuration(0L))
+        assertEquals(null, formatPlayerDuration(-1L))
+    }
+
+    @Test
     fun episodeLabelAndCreditsPrompt() {
         assertEquals("S2:E7 · 生存支援", episodeBarLabel(2, 7, "生存支援"))
         assertEquals(90_000L, nextEpisodePromptMs(120_000L, null))

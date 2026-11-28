@@ -98,6 +98,12 @@ fun formatPlayerClock(ms: Long): String {
     return "%d:%02d:%02d".format(hours, minutes, seconds)
 }
 
+/** Total runtime beside the scrubber. Unknown or empty length is hidden. */
+fun formatPlayerDuration(ms: Long): String? {
+    if (ms <= 0L) return null
+    return formatPlayerClock(ms)
+}
+
 fun formatPlayerRemaining(ms: Long): String = "-${formatPlayerClock(ms)}"
 
 /**
@@ -263,6 +269,10 @@ fun PlayerTransportBar(
                         onOpenEpisodes = if (isEpisode) onOpenEpisodes else null,
                         modifier = Modifier.weight(1f),
                     )
+                    formatPlayerDuration(durationMs)?.let { total ->
+                        Spacer(Modifier.width(14.dp))
+                        Text(total, color = Color.White, fontSize = 14.sp)
+                    }
                 }
                 if (isEpisode && episodes.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
