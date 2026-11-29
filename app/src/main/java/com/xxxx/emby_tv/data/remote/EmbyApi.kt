@@ -198,6 +198,7 @@ internal fun parseItemListElement(element: com.google.gson.JsonElement): List<Ba
     return com.google.gson.Gson().fromJson(array, type) ?: emptyList()
 }
 
+/** Direct Movie and Series members. Recursive=true returns episodes and drops their posters. */
 internal fun boxSetItemsPath(
     userId: String,
     boxId: String,
@@ -206,7 +207,7 @@ internal fun boxSetItemsPath(
     startIndex: Int = 0,
 ): String {
     val start = if (startIndex > 0) "&StartIndex=$startIndex" else ""
-    return "/Users/$userId/Items?ParentId=$boxId&IncludeItemTypes=Movie,Series&Recursive=true&Limit=$limit" +
+    return "/Users/$userId/Items?ParentId=$boxId&IncludeItemTypes=Movie,Series&Recursive=false&Limit=$limit" +
             start +
             "&SortBy=DateCreated&SortOrder=Descending" +
             "&Fields=ProductionYear,EndDate,Status,ImageTags,BackdropImageTags,PrimaryImageAspectRatio,Genres,OfficialRating" +

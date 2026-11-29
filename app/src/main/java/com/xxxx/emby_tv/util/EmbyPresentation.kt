@@ -137,14 +137,30 @@ object EmbyPresentation {
             if (!item.type.equals("Episode", true)) continue
             val id = item.seriesId ?: continue
             if (order.containsKey(id)) continue
-            order[id] = BaseItemDto(
-                id = id,
-                name = item.seriesName ?: item.name,
-                type = "Series",
-                productionYear = item.productionYear,
-            )
+            order[id] = seriesCardFromEpisode(item)
         }
         return order.values.toList()
+    }
+
+    /**
+     * Safety net when a box query still returns episodes. The poster tag is the
+     * series primary, matching [toSeriesCard], and the parent backdrop is kept
+     * for the wide art behind the row.
+     */
+    private fun seriesCardFromEpisode(item: BaseItemDto): BaseItemDto {
+        val tag = item.seriesPrimaryImageTag?.takeIf { it.isNotBlank() }
+        val card = toSeriesCard(item) ?: BaseItemDto(
+            id = item.seriesId,
+            name = item.seriesName ?: item.name,
+            type = "Series",
+            productionYear = item.productionYear,
+            seriesPrimaryImageTag = tag,
+            imageTags = if (tag == null) null else mapOf("Primary" to tag),
+        )
+        return card.copy(
+            parentBackdropItemId = item.parentBackdropItemId,
+            parentBackdropImageTags = item.parentBackdropImageTags,
+        )
     }
 
     /** Homepage library tile: movies and series keep the browse grid; box sets get the collection list. */
