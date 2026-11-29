@@ -107,6 +107,13 @@ class FsPlayback(private val appContext: Context) {
     var playbackSpeed: Float = 1f
         private set
     private var startMs: Long = 0
+    /** Library runtime of the open title. A short probe is not this length. */
+    var knownTitleRuntimeMs: Long = 0
+    /**
+     * The open URL is a transcode playlist. Its reported duration is the
+     * segments produced so far, not the movie.
+     */
+    var partialPlaylist: Boolean = false
     private var audioOrdinal: Int = -1
     private var subtitleOrdinal: Int = -1
     private var externalSubtitleUrl: String? = null
@@ -200,6 +207,7 @@ class FsPlayback(private val appContext: Context) {
         this.headers = headers
         this.startMs = startMs
         this.playbackSpeed = speed
+        this.partialPlaylist = !PlaybackResume.urlCanSeek(url)
         this.jocHint = joc && !downmixStereo
         this.passthroughEnabled = passthrough && speed == 1f && !downmixStereo
         noteEngine(
@@ -659,10 +667,15 @@ class FsPlayback(private val appContext: Context) {
                 } catch (_: Exception) {
                     0L
                 }
-                // A resume point past the real file (stale Emby runtime, or a
-                // short HLS probe) seeks off the end: one frame, then the player
-                // dies. Stay at the start instead.
-                val resume = if (mediaDuration > 0L && startMs >= mediaDuration - 1_500L) 0L else startMs
+                // Seek to 0 only when the resume point is past the real file.
+                // A playlist or probe that is shorter than a long title is
+                // not that file, and must not send the playhead to the opening.
+                val resume = PlaybackResume.prepareStartMs(
+                    requestedMs = startMs,
+                    reportedDurationMs = mediaDuration,
+                    titleRuntimeMs = knownTitleRuntimeMs,
+                    partialPlaylist = partialPlaylist,
+                )
                 if (resume > 0L) player.seekTo(resume)
                 setState(STATE_READY)
                 dispatchVideoDecoder("mediacodec")

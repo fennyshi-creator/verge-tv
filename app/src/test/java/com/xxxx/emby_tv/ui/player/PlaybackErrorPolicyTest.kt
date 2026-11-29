@@ -39,4 +39,24 @@ class PlaybackErrorPolicyTest {
         assertFalse(PlaybackErrorPolicy.stopsWithoutReopen("FSPlayer 100/1"))
         assertFalse(PlaybackErrorPolicy.stopsWithoutReopen("prepare"))
     }
+
+    @Test
+    fun midStreamReadOrBufferFailureKeepsTheAudioMode() {
+        assertTrue(PlaybackErrorPolicy.resumesSameAudioMode("FSPlayer -10000/-5"))
+        assertTrue(PlaybackErrorPolicy.resumesSameAudioMode("FSPlayer -10000/-110"))
+        assertTrue(PlaybackErrorPolicy.resumesSameAudioMode("FSPlayer 100/1"))
+        assertTrue(PlaybackErrorPolicy.resumesSameAudioMode("prepare"))
+        assertFalse(PlaybackErrorPolicy.isAudioDeviceFailure("FSPlayer -10000/-5"))
+        assertFalse(PlaybackErrorPolicy.isAudioDeviceFailure("prepare"))
+    }
+
+    @Test
+    fun audioDeviceFailureStillDoesNotPretendToBeANetworkStall() {
+        assertTrue(PlaybackErrorPolicy.isAudioDeviceFailure("audio-passthrough: iec-unavailable"))
+        assertFalse(PlaybackErrorPolicy.resumesSameAudioMode("audio-passthrough: iec-unavailable"))
+        assertTrue(PlaybackErrorPolicy.isAudioDeviceFailure("AudioTrack DEAD_OBJECT"))
+        assertFalse(PlaybackErrorPolicy.resumesSameAudioMode("AudioTrack DEAD_OBJECT"))
+        assertTrue(PlaybackErrorPolicy.isAudioDeviceFailure("audio open failed"))
+        assertFalse(PlaybackErrorPolicy.resumesSameAudioMode("audio-release: previous output still closing"))
+    }
 }

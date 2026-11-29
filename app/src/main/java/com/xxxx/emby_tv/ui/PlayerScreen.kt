@@ -128,6 +128,8 @@ import com.xxxx.emby_tv.ui.player.DolbyPassthrough
 import com.xxxx.emby_tv.ui.player.EmbyPlayback
 import com.xxxx.emby_tv.ui.player.EmbySubtitles
 import com.xxxx.emby_tv.ui.player.FsPlayback
+import com.xxxx.emby_tv.ui.player.PlaybackErrorPolicy
+import com.xxxx.emby_tv.ui.player.PlaybackResume
 import com.xxxx.emby_tv.ui.player.MkvCompressedSubtitleDetector
 import com.xxxx.emby_tv.ui.viewmodel.PlayerViewModel
 import com.xxxx.emby_tv.util.ErrorHandler
@@ -293,6 +295,17 @@ fun PlayerScreen(
     var position by remember { mutableStateOf(0L) }
     var duration by remember { mutableStateOf(0L) }
     var resumePastFileClamped by remember { mutableStateOf(false) }
+    /** Movie time where the current stream's 0 sits. Direct files stay at 0. */
+    var contentOriginMs by remember { mutableLongStateOf(0L) }
+    /** Last playhead that actually moved forward. A later 0 does not replace it. */
+    var lastAdvancedMs by remember { mutableLongStateOf(0L) }
+    var reopenNonce by remember { mutableIntStateOf(0) }
+    var pendingResumeMs by remember { mutableStateOf<Long?>(null) }
+    var resumePassthrough by remember { mutableStateOf<Boolean?>(null) }
+    var recoveryInFlight by remember { mutableStateOf(false) }
+    var recoveryAttempts by remember { mutableIntStateOf(0) }
+    var recoveredAtMs by remember { mutableLongStateOf(-1L) }
+    var resumeArmedUntil by remember { mutableLongStateOf(0L) }
     var buffered by remember { mutableStateOf(0L) }
     var audioStatusLine by remember { mutableStateOf("") }
 
@@ -926,6 +939,174 @@ fun PlayerScreen(
             )
         }
     }
+    fun titleRuntimeMs(): Long {
+        val ticks = media.mediaSources?.firstOrNull { it.id == currentMediaSourceId }?.runTimeTicks
+            ?: media.mediaSources?.firstOrNull()?.runTimeTicks
+            ?: mediaInfo.runTimeTicks
+            ?: 0L
+        return ticks / 10_000L
+    }
+
+    fun moviePositionMs(): Long {
+        val movie = PlaybackResume.moviePosition(contentOriginMs, player.currentPosition)
+        // A fresh open swaps the engine before the seek or the new timeline
+        // is visible. Hold the saved playhead across that gap, and ignore a
+        // one-frame sum of the old clock plus the new origin.
+        if (System.currentTimeMillis() < resumeArmedUntil && lastAdvancedMs > 1_000L) {
+            if (PlaybackResume.fellToOpening(lastAdvancedMs, movie) || movie > lastAdvancedMs + 5_000L) {
+                return lastAdvancedMs
+            }
+        }
+        return movie
+    }
+
+    fun placeToContinue(): Long {
+        val live = moviePositionMs()
+        return if (live > 1_000L) live else lastAdvancedMs.coerceAtLeast(live)
+    }
+
+    /** Open a URL that PlaybackInfo just built for [resumeMs]. */
+    fun openResolved(url: String, resumeMs: Long, passthrough: Boolean, joc: Boolean) {
+        val plan = PlaybackResume.openPlan(resumeMs, url)
+        contentOriginMs = plan.contentOriginMs
+        player.knownTitleRuntimeMs = titleRuntimeMs()
+        player.partialPlaylist = plan.partialPlaylist
+        lastAdvancedMs = resumeMs.coerceAtLeast(0L)
+        resumeArmedUntil = System.currentTimeMillis() + 6_000L
+        player.open(
+            url = url,
+            headers = playbackHeaders(),
+            startMs = plan.startMs,
+            passthrough = passthrough,
+            joc = joc,
+            speed = playbackSpeed,
+        )
+    }
+
+    /**
+     * The current URL cannot be seeked to [atMs]. Ask Emby for a stream that
+     * starts there instead of reopening a playlist created at 0.
+     */
+    fun requestStreamAt(atMs: Long, passthroughOverride: Boolean?) {
+        if (recoveryInFlight) return
+        val at = atMs.coerceAtLeast(0L)
+        recoveryInFlight = true
+        resumeArmedUntil = System.currentTimeMillis() + 6_000L
+        if (at > 0L) lastAdvancedMs = at
+        val audioIndex = if (selectedAudioIndex <= -1) null else selectedAudioIndex
+        val subtitleIndex = if (selectedSubtitleIndex <= -1) null else selectedSubtitleIndex
+        val sourceId = selectedMediaSourceId
+        val sessionId = media.playSessionId
+        val stopTranscode = media.mediaSources?.any { !it.transcodingUrl.isNullOrBlank() } == true
+        val disableHevc = hasTriedTranscodeFallback || playbackCorrection == 1
+        val forceTranscode = playbackCorrection == 1
+        scope.launch(Dispatchers.IO) {
+            var resolvedUrl: String? = null
+            var resolvedMedia: MediaDto? = null
+            var resolvedSourceId: String? = null
+            try {
+                if (stopTranscode && !sessionId.isNullOrBlank()) {
+                    runCatching { repository.stopActiveEncodings(sessionId) }
+                }
+                val info = repository.getPlaybackInfo(
+                    mediaId,
+                    at * 10_000L,
+                    audioIndex,
+                    subtitleIndex,
+                    disableHevc,
+                    sourceId,
+                )
+                val source = info.mediaSources?.firstOrNull { it.id == sourceId }
+                    ?: info.mediaSources?.firstOrNull()
+                val resolved = EmbyPlayback.resolvePlaybackUrl(
+                    serverUrl,
+                    source,
+                    forceTranscode = forceTranscode,
+                )
+                if (!resolved.isNullOrBlank()) {
+                    resolvedUrl = resolved
+                    resolvedMedia = info
+                    resolvedSourceId = source?.id
+                }
+            } catch (error: Exception) {
+                Log.e("PlayerScreen", "resume playback info failed", error)
+            }
+            withContext(Dispatchers.Main) {
+                recoveryInFlight = false
+                val url = resolvedUrl
+                val info = resolvedMedia
+                if (url.isNullOrBlank() || info == null) {
+                    Log.e("PlayerScreen", "no replacement stream at $at")
+                    return@withContext
+                }
+                media = info
+                currentMediaSourceId = resolvedSourceId
+                pendingResumeMs = at
+                resumePassthrough = passthroughOverride
+                resumeArmedUntil = System.currentTimeMillis() + 6_000L
+                Log.w("PlayerScreen", "opening stream at $at")
+                if (url != videoUrl) videoUrl = url else reopenNonce++
+            }
+        }
+    }
+
+    fun continuePlayback(atMs: Long, sameAudio: Boolean, forceNewStream: Boolean) {
+        if (recoveryInFlight) return
+        if (recoveryAttempts >= 3) {
+            Log.w("PlayerScreen", "not restarting from 0 after $recoveryAttempts resumes")
+            return
+        }
+        val at = if (atMs > 1_000L) atMs else if (lastAdvancedMs > 1_000L) lastAdvancedMs else atMs.coerceAtLeast(0L)
+        recoveryAttempts++
+        recoveredAtMs = at
+        resumeArmedUntil = System.currentTimeMillis() + 6_000L
+        if (at > 0L) lastAdvancedMs = at
+        if (!sameAudio) audioRecoveryStage = maxOf(audioRecoveryStage, 1)
+        val url = player.url
+        val seekable = PlaybackResume.urlCanSeek(url)
+        if (forceNewStream || url == null || !seekable) {
+            Log.w("PlayerScreen", "requesting playback at $at sameAudio=$sameAudio")
+            requestStreamAt(at, if (sameAudio) null else false)
+            return
+        }
+        player.knownTitleRuntimeMs = titleRuntimeMs()
+        val streamMs = PlaybackResume.streamPosition(contentOriginMs, at)
+        if (!sameAudio) {
+            Log.w(AUDIO_RECOVERY_TAG, "audio device failed, PCM at $at")
+            player.forcePcm(streamMs)
+            return
+        }
+        Log.w("PlayerScreen", "reopening at $at")
+        player.reopen(streamMs)
+    }
+
+    fun seekToMovie(ms: Long) {
+        val target = ms.coerceAtLeast(0L)
+        lastAdvancedMs = target
+        position = target
+        player.seekTo(PlaybackResume.streamPosition(contentOriginMs, target))
+    }
+
+    fun reopenKeepingPlace(passthrough: Boolean, joc: Boolean) {
+        val at = placeToContinue()
+        val url = player.url ?: return
+        if (at > 0L && !PlaybackResume.urlCanSeek(url)) {
+            requestStreamAt(at, passthrough)
+            return
+        }
+        resumeArmedUntil = System.currentTimeMillis() + 6_000L
+        if (at > 0L) lastAdvancedMs = at
+        player.knownTitleRuntimeMs = titleRuntimeMs()
+        player.open(
+            url = url,
+            headers = playbackHeaders(),
+            startMs = PlaybackResume.streamPosition(contentOriginMs, at),
+            passthrough = passthrough,
+            joc = joc,
+            speed = playbackSpeed,
+        )
+    }
+
     // 当前播放器实例是否出现过音频输出错误（播放器重建时自动重置）
     var currentPlayerAudioError by remember { mutableStateOf(false) }
 
@@ -934,7 +1115,11 @@ fun PlayerScreen(
             0 -> {
                 audioRecoveryStage = 1
                 Log.w(AUDIO_RECOVERY_TAG, "音频输出初始化失败，关闭直通并以 PCM 重开")
-                player.forcePcm(player.currentPosition)
+                continuePlayback(
+                    placeToContinue(),
+                    sameAudio = false,
+                    forceNewStream = !PlaybackResume.urlCanSeek(player.url),
+                )
             }
             1 -> {
                 audioRecoveryStage = 2
@@ -978,7 +1163,7 @@ fun PlayerScreen(
     LaunchedEffect(player) {
         var lastCueLog = 0L
         while (isActive) {
-            val lookup = player.currentPosition
+            val lookup = PlaybackResume.moviePosition(contentOriginMs, player.currentPosition)
             val lookupPts = lookup + subtitleTimeOffsetMs
             val text = player.subtitleTextAt(lookupPts)
             val cueStart = player.subtitleCueStartAt(lookupPts)
@@ -1015,9 +1200,8 @@ fun PlayerScreen(
         if (leftKeyDownTime > 0) {
             delay(500)
             while (isActive) {
-                val newPos = (player.currentPosition - 30000).coerceAtLeast(0)
-                player.seekTo(newPos)
-                position = newPos // Update progress bar
+                val newPos = (moviePositionMs() - 30000).coerceAtLeast(0)
+                seekToMovie(newPos)
                 if (!player.isPlaying) {
                     player.play() // Auto-play if paused
                 }
@@ -1030,9 +1214,8 @@ fun PlayerScreen(
         if (rightKeyDownTime > 0) {
             delay(500)
             while (isActive) {
-                val newPos = (player.currentPosition + 30000).coerceAtMost(duration)
-                player.seekTo(newPos)
-                position = newPos // Update progress bar
+                val newPos = (moviePositionMs() + 30000).coerceAtMost(duration)
+                seekToMovie(newPos)
                 if (!player.isPlaying) {
                     player.play() // Auto-play if paused
                 }
@@ -1089,19 +1272,9 @@ fun PlayerScreen(
                 if (newVideoUrl != null) {
                     withContext(Dispatchers.Main) {
                         Log.d("PlayerScreen", "转码回退成功，更新视频URL")
-                        videoUrl = newVideoUrl
                         media = mediaResult
-                        val audio = audioTracks.firstOrNull { it.index == selectedAudioIndex }
-                        armHdr()
-                        player.open(
-                            url = newVideoUrl,
-                            headers = playbackHeaders(),
-                            startMs = position,
-                            passthrough = bitstreamAllowed(),
-                            joc = DolbyPassthrough.wantsJoc(audio),
-                            speed = playbackSpeed,
-                        )
-                        player.playWhenReady = true
+                        pendingResumeMs = placeToContinue()
+                        if (newVideoUrl != videoUrl) videoUrl = newVideoUrl else reopenNonce++
                     }
                 } else {
                     Log.e("PlayerScreen", "转码回退失败：没有找到转码URL")
@@ -1282,7 +1455,7 @@ fun PlayerScreen(
         )
     }
 
-    LaunchedEffect(videoUrl) {
+    LaunchedEffect(videoUrl, reopenNonce) {
         if (videoUrl != null) {
             // 外部播放器偏好：1=总是 2=仅杜比视界，命中时不启动内置播放器，直接交给外部播放器
             val externalMode = preferencesManager.externalPlayerMode
@@ -1322,13 +1495,17 @@ fun PlayerScreen(
                 }
             }
 
-            val startPositionMs = if (position > 0) {
+            val explicitResume = pendingResumeMs
+            pendingResumeMs = null
+            val startPositionMs = explicitResume ?: if (position > 0) {
                 position
             } else if (playbackPositionTicks > 0) {
                 playbackPositionTicks / 10000
             } else {
                 0L
             }
+            val passOverride = resumePassthrough
+            resumePassthrough = null
 
             if (startPositionMs > 0) {
                 Log.d("Player", "Setting initial position: $startPositionMs ms")
@@ -1336,13 +1513,11 @@ fun PlayerScreen(
 
             val audio = audioTracks.firstOrNull { it.index == selectedAudioIndex }
             armHdr()
-            player.open(
+            openResolved(
                 url = playbackUrl,
-                headers = playbackHeaders(),
-                startMs = startPositionMs,
-                passthrough = bitstreamAllowed(),
+                resumeMs = startPositionMs,
+                passthrough = passOverride ?: bitstreamAllowed(),
                 joc = DolbyPassthrough.wantsJoc(audio),
-                speed = playbackSpeed,
             )
             player.playWhenReady = true
             player.selectEmbyTracks(
@@ -1477,10 +1652,16 @@ fun PlayerScreen(
         while (true) {
             if (player.isPlaying || player.playbackState == FsPlayback.STATE_BUFFERING) {
                 // 1. 更新当前播放位置。快进提交后先停在目标时间，等播放器追上再放开。
-                val rawPosition = player.currentPosition.coerceAtLeast(0L)
-                val held = latchedDisplayMs(rawPosition, positionLatch, System.currentTimeMillis())
+                val nowMs = System.currentTimeMillis()
+                val displayMovie = moviePositionMs()
+                if (displayMovie > lastAdvancedMs) lastAdvancedMs = displayMovie
+                if (recoveredAtMs >= 0L && displayMovie > recoveredAtMs + 3_000L) {
+                    recoveryAttempts = 0
+                    recoveredAtMs = -1L
+                }
+                val held = latchedDisplayMs(displayMovie, positionLatch, nowMs)
                 if (positionLatch != null && held == null) positionLatch = null
-                if (seekTarget == null) position = held ?: rawPosition
+                if (seekTarget == null) position = held ?: displayMovie
 
                 // 2. 更新缓存进度
                 buffered = player.bufferedPosition.coerceAtLeast(0L)
@@ -1546,28 +1727,41 @@ fun PlayerScreen(
         }
     }
 
-    // Play was requested and the clock is not moving. Reopen once; a second
-    // stall waits until the position actually advances before trying again.
+    // Play was requested and the clock is not moving. Reopen once at the last
+    // position that actually advanced. A second stall waits until that
+    // position moves again. A moving picture is not a stall.
     LaunchedEffect(player) {
-        var lastPos = player.currentPosition
+        var lastPos = moviePositionMs()
         var lastFrames = player.displayedFrameCount()
         var stillSince = 0L
         var retries = 0
         while (isActive) {
             delay(500)
             if (player.isReleased) break
-            if (!player.playWhenReady || userPaused || seekFeedback) {
-                lastPos = player.currentPosition
-                lastFrames = player.displayedFrameCount()
+            val movie = moviePositionMs()
+            val frames = player.displayedFrameCount()
+            val now = System.currentTimeMillis()
+            if (movie > lastAdvancedMs) lastAdvancedMs = movie
+            if (!player.playWhenReady || userPaused || seekFeedback || now < resumeArmedUntil) {
+                lastPos = movie
+                lastFrames = frames
                 stillSince = 0L
                 continue
             }
-            val pos = player.currentPosition
-            val frames = player.displayedFrameCount()
-            val now = System.currentTimeMillis()
-            val clockAdvanced = pos != lastPos
+            if (PlaybackResume.fellToOpening(lastAdvancedMs, movie)) {
+                Log.w(
+                    "PlayerScreen",
+                    "playhead fell from $lastAdvancedMs to $movie, resuming the saved position",
+                )
+                continuePlayback(lastAdvancedMs, sameAudio = true, forceNewStream = true)
+                lastPos = movie
+                lastFrames = frames
+                stillSince = now
+                continue
+            }
+            val clockAdvanced = movie != lastPos
             val framesAdvanced = frames != lastFrames
-            lastPos = pos
+            lastPos = movie
             lastFrames = frames
             if (clockAdvanced || framesAdvanced) {
                 stillSince = 0L
@@ -1588,8 +1782,9 @@ fun PlayerScreen(
                 )
             ) {
                 retries++
-                Log.w("PlayerScreen", "playback stalled at $pos, reopening once")
-                player.reopen(pos)
+                val at = if (lastAdvancedMs > 0L) lastAdvancedMs else movie
+                Log.w("PlayerScreen", "playback stalled at $at, resuming")
+                continuePlayback(at, sameAudio = true, forceNewStream = false)
                 stillSince = now
             }
         }
@@ -1604,7 +1799,7 @@ fun PlayerScreen(
             if (inIntroRange) {
                 // 如果启用了自动跳过且还未跳过，则自动跳过
                 if (autoSkipIntro && !hasAutoSkipped) {
-                    player.seekTo(introEndMs!!)
+                    seekToMovie(introEndMs!!)
                     hasAutoSkipped = true
                     showSkipIntroButton = false
                 } else if (!autoSkipIntro) {
@@ -1640,16 +1835,31 @@ fun PlayerScreen(
                         isBuffering = false
                         engineFailure = null
                         val rawDuration = player.duration
-                        if (rawDuration > 0) duration = rawDuration
-                        // HLS often learns the real length after prepare. A resume
-                        // past that length (the ~120s point stored by 2.0.48) seeks
-                        // off the end of a ~115s file.
+                        val runtime = titleRuntimeMs()
+                        if (rawDuration > 0L || player.partialPlaylist) {
+                            val nextBar = PlaybackResume.barDurationMs(
+                                reportedDurationMs = rawDuration,
+                                titleRuntimeMs = runtime,
+                                partialPlaylist = player.partialPlaylist,
+                                currentBarMs = duration,
+                            )
+                            if (nextBar > 0L) duration = nextBar
+                        }
+                        // Only a resume past the real file starts at 0. A short
+                        // playlist is not that file, and a long title that has
+                        // only played a short way stays where it is.
                         val resumeMs = playbackPositionTicks / 10_000L
                         if (!resumePastFileClamped &&
-                            rawDuration > 30_000L &&
-                            resumeMs >= rawDuration - 1_500L
+                            PlaybackResume.shouldStartAtZero(
+                                resumeMs,
+                                rawDuration,
+                                runtime,
+                                player.partialPlaylist,
+                            )
                         ) {
                             resumePastFileClamped = true
+                            contentOriginMs = 0L
+                            lastAdvancedMs = 0L
                             player.seekTo(0)
                         }
                     }
@@ -1657,16 +1867,42 @@ fun PlayerScreen(
                     FsPlayback.STATE_ENDED -> {
                         isBuffering = false
                         onPlaybackStateChanged(false)
+                        val nowMs = moviePositionMs()
+                        val playhead = when {
+                            PlaybackResume.fellToOpening(lastAdvancedMs, nowMs) -> lastAdvancedMs
+                            nowMs > 0L -> nowMs
+                            else -> lastAdvancedMs
+                        }
+                        val natural = PlaybackResume.isNaturalEnd(
+                            positionMs = playhead,
+                            reportedDurationMs = player.duration,
+                            titleRuntimeMs = titleRuntimeMs(),
+                            partialPlaylist = player.partialPlaylist,
+                        )
+                        if (!natural) {
+                            Log.w("PlayerScreen", "stream dropped at $playhead, resuming")
+                            continuePlayback(
+                                playhead,
+                                sameAudio = true,
+                                forceNewStream = !PlaybackResume.urlCanSeek(player.url),
+                            )
+                            return
+                        }
                         if (!com.xxxx.emby_tv.ui.components.leavesPlayerWhenFinished(playMode)) {
-                            player.seekTo(0)
-                            player.play()
+                            lastAdvancedMs = 0L
+                            if (PlaybackResume.urlCanSeek(player.url)) {
+                                contentOriginMs = 0L
+                                player.seekTo(0)
+                                player.play()
+                            } else {
+                                requestStreamAt(0L, null)
+                            }
                         } else if (!endedHandled) {
                             endedHandled = true
-                            val finished = duration > 0L && position >= duration - 5_000L
                             playerViewModel.reportStopped(
                                 mediaId = mediaId,
                                 media = media,
-                                position = safeReportMs(position, naturalEnd = finished),
+                                position = safeReportMs(playhead, naturalEnd = true),
                                 selectedSubtitleIndex = selectedSubtitleIndex,
                                 selectedAudioIndex = selectedAudioIndex,
                                 playbackRate = playbackSpeed
@@ -1682,31 +1918,39 @@ fun PlayerScreen(
                 if (message.contains("429") || message.contains("限流")) {
                     return
                 }
-                if (com.xxxx.emby_tv.ui.player.PlaybackErrorPolicy.stopsWithoutReopen(message)) {
+                if (PlaybackErrorPolicy.stopsWithoutReopen(message)) {
                     isBuffering = false
                     engineFailure = when {
-                        message.startsWith(com.xxxx.emby_tv.ui.player.PlaybackErrorPolicy.VIDEO_DECODE) ->
+                        message.startsWith(PlaybackErrorPolicy.VIDEO_DECODE) ->
                             context.getString(R.string.player_hdr_hardware_failed)
-                        message.startsWith(com.xxxx.emby_tv.ui.player.PlaybackErrorPolicy.AUDIO_RELEASE) -> {
-                            val waitedMs = com.xxxx.emby_tv.ui.player.PlaybackErrorPolicy.waitedMs(message)
+                        message.startsWith(PlaybackErrorPolicy.AUDIO_RELEASE) -> {
+                            val waitedMs = PlaybackErrorPolicy.waitedMs(message)
                             val seconds = ((waitedMs ?: 0L) / 1000L).toInt().coerceAtLeast(1)
                             context.getString(R.string.player_audio_release_failed, seconds)
                         }
-                        message.startsWith(com.xxxx.emby_tv.ui.player.PlaybackErrorPolicy.AUDIO_PASSTHROUGH) ->
+                        message.startsWith(PlaybackErrorPolicy.AUDIO_PASSTHROUGH) ->
                             context.getString(R.string.player_passthrough_unavailable)
                         else -> context.getString(R.string.player_engine_failed)
                     }
                     return
                 }
-                // Stay on this screen. An audio open/decode failure reopens
-                // without passthrough, then continues with video if PCM
-                // cannot be opened either. Server transcode is not a way out:
-                // this title reports SupportsTranscoding=false.
+                val at = placeToContinue()
+                // A read, timeout, or buffer failure is the same playback.
+                // Keep passthrough. Only a real audio-device failure reopens PCM.
+                if (PlaybackErrorPolicy.resumesSameAudioMode(message)) {
+                    Log.w(AUDIO_RECOVERY_TAG, "stream error at $at, resuming the same audio mode")
+                    continuePlayback(at, sameAudio = true, forceNewStream = false)
+                    return
+                }
                 when (audioRecoveryStage) {
                     0 -> {
                         audioRecoveryStage = 1
-                        Log.w(AUDIO_RECOVERY_TAG, "播放器错误，关闭直通并以 PCM 重开")
-                        player.forcePcm(player.currentPosition.coerceAtLeast(0L))
+                        Log.w(AUDIO_RECOVERY_TAG, "audio device failed, PCM at $at")
+                        continuePlayback(
+                            at,
+                            sameAudio = false,
+                            forceNewStream = !PlaybackResume.urlCanSeek(player.url),
+                        )
                     }
                     else -> {
                         if (audioRecoveryStage < 2) {
@@ -1750,15 +1994,20 @@ fun PlayerScreen(
     // 先读播放器自己的位置再释放，返回键不等这次释放。
     DisposableEffect(Unit) {
         onDispose {
-            val exitMs = player.currentPosition
+            val live = PlaybackResume.moviePosition(contentOriginMs, player.currentPosition)
+            val exitMs = if (live > 1_000L) live else lastAdvancedMs
             val liveDuration = player.duration
             val measured = when {
                 liveDuration > 5_000L -> liveDuration
                 duration > 5_000L -> duration
                 else -> 0L
             }
-            val finished = player.playbackState == FsPlayback.STATE_ENDED ||
-                (measured > 5_000L && exitMs >= measured - 5_000L)
+            val finished = PlaybackResume.isNaturalEnd(
+                exitMs,
+                measured,
+                titleRuntimeMs(),
+                player.partialPlaylist,
+            )
             playerViewModel.reportStopped(
                 mediaId = mediaId,
                 media = media,
@@ -1825,9 +2074,10 @@ fun PlayerScreen(
         delay(SEEK_QUIET_MS)
         val target = seekTarget ?: return@LaunchedEffect
         position = target
+        lastAdvancedMs = target
         positionLatch = PositionLatch(target, System.currentTimeMillis() + SEEK_LATCH_MS)
         seekTarget = null
-        player.seekTo(target)
+        player.seekTo(PlaybackResume.streamPosition(contentOriginMs, target))
         delay(SEEK_READOUT_HOLD_MS)
         if (seekTarget == null && overlayEpoch == generation) seekFeedback = false
     }
@@ -1843,13 +2093,9 @@ fun PlayerScreen(
         }
         appliedBitstream = next
         armHdr()
-        player.open(
-            url = url,
-            headers = playbackHeaders(),
-            startMs = player.currentPosition,
+        reopenKeepingPlace(
             passthrough = next,
             joc = DolbyPassthrough.wantsJoc(audioTracks.firstOrNull { it.index == selectedAudioIndex }),
-            speed = playbackSpeed,
         )
     }
 
@@ -2282,11 +2528,18 @@ fun PlayerScreen(
             // 4. Resume Buttons (从头开始 / 继续播放)
             if (showResumeButtons && playbackPositionTicks > 0) {
                 ResumePlaybackButtons(
-                    onPlayFromStart = {
+                        onPlayFromStart = {
                         showResumeButtons = false
                         resumeButtonsShownOnce = true
-                        player.seekTo(0)
-                        player.play()
+                        contentOriginMs = 0L
+                        lastAdvancedMs = 0L
+                        position = 0L
+                        if (!PlaybackResume.urlCanSeek(player.url)) {
+                            requestStreamAt(0L, null)
+                        } else {
+                            player.seekTo(0)
+                            player.play()
+                        }
                     },
                     onContinue = {
                         showResumeButtons = false
@@ -2301,7 +2554,7 @@ fun PlayerScreen(
                     introEndMs = introEndMs!!,
                     onSkip = {
                         showSkipIntroButton = false
-                        player.seekTo(introEndMs!!)
+                        seekToMovie(introEndMs!!)
                     },
                     onTimeout = {
                         showSkipIntroButton = false
@@ -2465,36 +2718,27 @@ fun PlayerScreen(
                         onDecodeAudio = { enabled ->
                             decodeAudio = enabled
                             preferencesManager.decodeToStereo = enabled
-                            val url = player.url
-                            if (url != null) {
+                            if (player.url != null) {
                                 armHdr()
-                                player.open(
-                                url = url,
-                                headers = playbackHeaders(),
-                                startMs = player.currentPosition,
-                                passthrough = bitstreamAllowed(),
-                                joc = com.xxxx.emby_tv.ui.player.DolbyPassthrough.wantsJoc(
-                                    audioTracks.firstOrNull { it.index == selectedAudioIndex }
-                                ),
-                                speed = playbackSpeed,
-                            )
+                                reopenKeepingPlace(
+                                    passthrough = bitstreamAllowed(),
+                                    joc = com.xxxx.emby_tv.ui.player.DolbyPassthrough.wantsJoc(
+                                        audioTracks.firstOrNull { it.index == selectedAudioIndex }
+                                    ),
+                                )
                             }
                         },
                         decoderPreference = decoderPreference,
                         onDecoderPreference = { next ->
                             decoderPreference = next
                             preferencesManager.decoderPreference = next
-                            val url = player.url ?: return@SettingsSheetBody
+                            if (player.url == null) return@SettingsSheetBody
                             armHdr()
-                            player.open(
-                                url = url,
-                                headers = playbackHeaders(),
-                                startMs = player.currentPosition,
+                            reopenKeepingPlace(
                                 passthrough = bitstreamAllowed(),
                                 joc = com.xxxx.emby_tv.ui.player.DolbyPassthrough.wantsJoc(
                                     audioTracks.firstOrNull { it.index == selectedAudioIndex }
                                 ),
-                                speed = playbackSpeed,
                             )
                         },
                         hdrToSdr = hdrToSdr,
@@ -2502,33 +2746,25 @@ fun PlayerScreen(
                         onAacAc3Mode = { next ->
                             aacAc3Mode = next
                             preferencesManager.aacAc3Mode = next
-                            val url = player.url ?: return@SettingsSheetBody
+                            if (player.url == null) return@SettingsSheetBody
                             armHdr()
-                            player.open(
-                                url = url,
-                                headers = playbackHeaders(),
-                                startMs = player.currentPosition,
+                            reopenKeepingPlace(
                                 passthrough = bitstreamAllowed(),
                                 joc = com.xxxx.emby_tv.ui.player.DolbyPassthrough.wantsJoc(
                                     audioTracks.firstOrNull { it.index == selectedAudioIndex }
                                 ),
-                                speed = playbackSpeed,
                             )
                         },
                         onHdrToSdr = { enabled ->
                             hdrToSdr = enabled
                             preferencesManager.hdrToSdr = enabled
-                            val url = player.url ?: return@SettingsSheetBody
+                            if (player.url == null) return@SettingsSheetBody
                             armHdr()
-                            player.open(
-                                url = url,
-                                headers = playbackHeaders(),
-                                startMs = player.currentPosition,
+                            reopenKeepingPlace(
                                 passthrough = bitstreamAllowed(),
                                 joc = com.xxxx.emby_tv.ui.player.DolbyPassthrough.wantsJoc(
                                     audioTracks.firstOrNull { it.index == selectedAudioIndex }
                                 ),
-                                speed = playbackSpeed,
                             )
                         },
                         passthroughSyncMs = passthroughSyncMs,
