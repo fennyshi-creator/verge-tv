@@ -193,6 +193,44 @@ object HomeMask {
 
     fun horizontalHeroCutoff(): Boolean = false
 
+    /**
+     * Left-edge black on the home hero. About as strong as the movie detail
+     * veil through the title column, then gone around 82% of the width so
+     * the right side stays full brightness. Drawn after the bottom scrim.
+     */
+    const val HERO_SHADE_LEFT = 0.80f
+    const val HERO_SHADE_TITLE_EDGE = 0.45f
+    const val HERO_SHADE_CLEAR_AT = 0.82f
+
+    val heroSideStops: List<Pair<Float, Float>> = listOf(
+        0f to HERO_SHADE_LEFT,
+        HomeHeroCopy.COLUMN_FRACTION to HERO_SHADE_TITLE_EDGE,
+        HERO_SHADE_CLEAR_AT to 0f,
+        1f to 0f,
+    )
+
+    fun heroSideAlpha(fraction: Float): Float {
+        val t = fraction.coerceIn(0f, 1f)
+        val stops = heroSideStops
+        if (t <= stops.first().first) return stops.first().second
+        for (i in 1 until stops.size) {
+            val (start, startAlpha) = stops[i - 1]
+            val (end, endAlpha) = stops[i]
+            if (t <= end) {
+                val span = end - start
+                if (span <= 0f) return endAlpha
+                val u = (t - start) / span
+                return startAlpha + (endAlpha - startAlpha) * u
+            }
+        }
+        return stops.last().second
+    }
+
+    fun heroSideBrush(): Brush =
+        Brush.horizontalGradient(
+            *heroSideStops.map { (at, alpha) -> at to Color.Black.copy(alpha = alpha) }.toTypedArray(),
+        )
+
     fun firstScreenStops(tint: Color): List<Pair<Float, Color>> {
         val page = HomeStyle.background
         return listOf(
@@ -212,6 +250,15 @@ object HomeMask {
     /** Scroll of one viewport carries the still fully off the second screen. */
     fun stillCleared(scrollPx: Int, viewportPx: Int): Boolean =
         viewportPx > 0 && scrollPx >= viewportPx
+}
+
+/** First-screen title block. Smaller than the previous 28/15/3-line hero. */
+object HomeHeroCopy {
+    const val TITLE_SP = 24
+    const val OVERVIEW_SP = 13
+    const val OVERVIEW_LINES = 2
+    const val COLUMN_FRACTION = 0.42f
+    const val LOGO_DP = 56
 }
 
 object ArtworkWash {
@@ -383,6 +430,12 @@ fun AmbientWash(
             ),
         )
     }
+}
+
+/** Slight left shade over the hero still. The right side stays clear. */
+@Composable
+fun HeroSideShade(modifier: Modifier = Modifier) {
+    Box(modifier.background(HomeMask.heroSideBrush()))
 }
 
 /**

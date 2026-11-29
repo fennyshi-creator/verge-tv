@@ -75,10 +75,13 @@ typedef struct SDL_Aout_Opaque {
     volatile float speed;
     volatile bool speed_changed;
     int encoded;
-    /* 1 only while a PCM AudioTrack.write is inside the HAL. Close calls
-     * stop() in that window so the write can return. Encoded writes do not
-     * set this, and must not receive that extra stop. */
+    /* 1 only while AudioTrack.write is inside the HAL. Close may stop and
+     * release in that window. Seek must not. */
     volatile int pcm_blocking_write;
+    volatile int encoded_write_in_progress;
+    volatile int thread_done;
+    volatile int abandoned;
+    volatile int track_released;
     int pcm_seek_epoch;
     int pcm_seek_pending;
     int pcm_seek_pause_logged;
@@ -158,11 +161,18 @@ static void aout_log_step(int generation, unsigned format, const char *step, con
 static void aout_shutdown_track(JNIEnv *env, SDL_Aout *aout)
 {
     SDL_Aout_Opaque *opaque = aout->opaque;
-    SDL_Android_AudioTrack *atrack = opaque->atrack;
+    SDL_Android_AudioTrack *atrack;
     const char *name = NULL;
     unsigned format = opaque->spec.format;
-    if (!atrack)
+    SDL_LockMutex(opaque->wakeup_mutex);
+    atrack = opaque->track_released ? NULL : opaque->atrack;
+    if (atrack)
+        opaque->atrack = NULL;
+    SDL_UnlockMutex(opaque->wakeup_mutex);
+    if (!atrack) {
+        fs_passthrough_log_line("audio thread exit");
         return;
+    }
     while (fs_audio_release_step(&opaque->release_phase, &name) == 0) {
         aout_log_step(opaque->generation, format, name, "begin");
         if (name[0] == 'p')
@@ -175,20 +185,49 @@ static void aout_shutdown_track(JNIEnv *env, SDL_Aout *aout)
             SDL_Android_AudioTrack_free(env, atrack);
         aout_log_step(opaque->generation, format, name, "result=ok");
         if (name[0] == 'r') {
-            opaque->atrack = NULL;
             fs_passthrough_log_line("audio thread exit");
             return;
         }
     }
 }
 
-/* Encoded seeks flush the track. PCM seeks keep it: old packets are dropped
- * by serial in the callback, and the next blocking write continues. */
+/* Encoded seek only. The caller is the audio thread, and the in-flight
+ * write has already returned. Pause first: flushing a playing track wedges
+ * HDMI. Then flush, then play unless the user is paused. Does not stop or
+ * release. Close unstick is not this path. */
+static void aout_encoded_pause_flush_play(JNIEnv *env, SDL_Aout *aout)
+{
+    SDL_Aout_Opaque *opaque = aout->opaque;
+    int resume;
+    if (!opaque->atrack || !fs_seek_encoded_pause_flush_play(opaque->encoded, opaque->encoded_write_in_progress))
+        return;
+    if (opaque->abort_request)
+        return;
+    resume = fs_seek_resumes_after_flush(opaque->pause_on || opaque->device_pause);
+    SDL_Android_AudioTrack_pause(env, opaque->atrack);
+    /* Close may have started. Leave stop/release to the closer. */
+    if (opaque->abort_request)
+        return;
+    SDL_Android_AudioTrack_flush(env, opaque->atrack);
+    if (resume && !opaque->abort_request) {
+        SDL_Android_AudioTrack_play(env, opaque->atrack);
+        opaque->played = 1;
+        opaque->device_held = 0;
+    }
+    SDL_Android_AudioTrack_log(env, resume
+        ? "audio seek-apply action=encoded-pause-flush-play"
+        : "audio seek-apply action=encoded-pause-flush-held");
+}
+
+/* Seeks keep the track. PCM never flushes. Encoded pause-flushes-plays
+ * only after the write has returned. Both drop the pending burst by serial. */
 static void aout_consume_flush(JNIEnv *env, SDL_Aout *aout)
 {
     SDL_Aout_Opaque *opaque = aout->opaque;
     char line[180];
     if (!opaque->need_flush || !opaque->atrack)
+        return;
+    if (opaque->encoded_write_in_progress)
         return;
     opaque->need_flush = 0;
     if (fs_seek_flushes_track(opaque->encoded)) {
@@ -196,11 +235,14 @@ static void aout_consume_flush(JNIEnv *env, SDL_Aout *aout)
         SDL_Android_AudioTrack_log(env, "audio seek-apply action=encoded-flush");
         return;
     }
+    if (opaque->encoded)
+        aout_encoded_pause_flush_play(env, aout);
     opaque->pcm_seek_epoch++;
     opaque->pcm_seek_pending = 1;
     opaque->pcm_seek_pause_logged = 0;
-    snprintf(line, sizeof(line), "audio seek-apply gen=%d epoch=%d action=pcm-keep-track",
-             opaque->generation, opaque->pcm_seek_epoch);
+    snprintf(line, sizeof(line), "audio seek-apply gen=%d epoch=%d action=%s",
+             opaque->generation, opaque->pcm_seek_epoch,
+             opaque->encoded ? "encoded-drop" : "pcm-keep-track");
     SDL_Android_AudioTrack_log(env, line);
 }
 
@@ -221,9 +263,13 @@ static int aout_write_encoded(JNIEnv *env, SDL_Aout *aout, const uint8_t *payloa
     SDL_Aout_Opaque *opaque = aout->opaque;
     int complete = 0;
     int blocked = 0;
-    while (!complete && !opaque->abort_request) {
-        int result = SDL_Android_AudioTrack_write_nonblock(
+    while (!complete && !opaque->abort_request && !opaque->need_flush) {
+        int result;
+        opaque->encoded_write_in_progress = 1;
+        __sync_synchronize();
+        result = SDL_Android_AudioTrack_write_nonblock(
             env, opaque->atrack, (uint8_t *)payload, size, opaque->write_offset);
+        opaque->encoded_write_in_progress = 0;
         if (fs_encoded_write_step(&opaque->write_offset, size, result, &complete, &blocked) < 0) {
             ALOGW("AudioTrack: encoded write failed %d/%d", result, size);
             opaque->encoded_stop = 1;
@@ -353,20 +399,16 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
             continue;
         }
         audio_cblk(userdata, buffer, request);
-        int pcm_drop = 0;
+        int drop_burst = 0;
         if (opaque->need_flush) {
-            int pcm = !opaque->encoded;
             aout_consume_flush(env, aout);
-            if (pcm)
-                pcm_drop = 1;
+            drop_burst = 1;
         }
         if (opaque->need_flush) {
-            int pcm = !opaque->encoded;
             aout_consume_flush(env, aout);
-            if (pcm)
-                pcm_drop = 1;
+            drop_burst = 1;
         }
-        if (!opaque->encoded && pcm_drop) {
+        if (drop_burst) {
             /* The callback buffer is from before this seek. Do not write it. */
         } else if (opaque->encoded) {
             int payload = 0;
@@ -421,7 +463,7 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
                     }
                     t0 = aout_mono_ms();
                     written = aout_write_encoded(env, aout, buffer + 4, payload);
-                    if (written == payload && opaque->spec.format == AUDIO_AC3) {
+                    if (written == payload && !opaque->abort_request && opaque->spec.format == AUDIO_AC3) {
                         int head_valid = 0;
                         int ts_valid = 0;
                         int cap_valid = 0;
@@ -438,7 +480,9 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
                     opaque->gap_begin_us = begin_us;
                     opaque->gap_end_us = fs_diag_mono_us();
                     opaque->have_gap = 1;
-                    if (written > 0) {
+                    /* Abort is set before a stuck write is released. Do not
+                     * call back into the player after that write returns. */
+                    if (written > 0 && !opaque->abort_request) {
                         opaque->cum_bytes += written;
                         fs_diag_mark_write(begin_us, opaque->gap_end_us, written);
                         if (written == payload &&
@@ -454,7 +498,7 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
                         }
                     }
                 }
-                if (sample || written < 0 || written != payload) {
+                if (!opaque->abort_request && (sample || written < 0 || written != payload)) {
                     char hex[48];
                     hex[0] = 0;
                     if (opaque->write_n == 1 && payload >= 16) {
@@ -544,18 +588,27 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
     return 0;
 }
 
+static void aout_finish_thread(SDL_Aout *aout)
+{
+    SDL_Aout_Opaque *opaque = aout->opaque;
+    SDL_LockMutex(opaque->wakeup_mutex);
+    opaque->thread_done = 1;
+    SDL_UnlockMutex(opaque->wakeup_mutex);
+}
+
 static int aout_thread(void *arg)
 {
     SDL_Aout *aout = arg;
-    // SDL_Aout_Opaque *opaque = aout->opaque;
     JNIEnv *env = NULL;
+    int ret = -1;
 
     if (JNI_OK != SDL_JNI_SetupThreadEnv(&env)) {
         ALOGE("aout_thread: SDL_AndroidJni_SetupEnv: failed");
-        return -1;
+    } else {
+        ret = aout_thread_n(env, aout);
     }
-
-    return aout_thread_n(env, aout);
+    aout_finish_thread(aout);
+    return ret;
 }
 
 static int aout_open_audio_n(JNIEnv *env, SDL_Aout *aout, const SDL_AudioSpec *desired, SDL_AudioSpec *obtained)
@@ -600,6 +653,10 @@ static int aout_open_audio_n(JNIEnv *env, SDL_Aout *aout, const SDL_AudioSpec *d
     opaque->pause_on = 1;
     opaque->abort_request = 0;
     opaque->pcm_blocking_write = 0;
+    opaque->encoded_write_in_progress = 0;
+    opaque->thread_done = 0;
+    opaque->abandoned = 0;
+    opaque->track_released = 0;
     opaque->pcm_seek_epoch = 0;
     opaque->pcm_seek_pending = 0;
     opaque->pcm_seek_pause_logged = 0;
@@ -681,10 +738,55 @@ static void aout_set_volume(SDL_Aout *aout, float left_volume, float right_volum
     SDL_UnlockMutex(opaque->wakeup_mutex);
 }
 
+static int aout_wait_done(SDL_Aout_Opaque *opaque, int ms)
+{
+    int left = ms;
+    while (left > 0) {
+        if (opaque->thread_done)
+            return 1;
+        SDL_Delay(20);
+        left -= 20;
+    }
+    return opaque->thread_done ? 1 : 0;
+}
+
+/* Close only. Stop, then release, a write the audio thread did not leave.
+ * Seek never calls this. */
+static void aout_unstick_track(SDL_Aout *aout)
+{
+    SDL_Aout_Opaque *opaque = aout->opaque;
+    SDL_Android_AudioTrack *track = NULL;
+    JNIEnv *env = NULL;
+    int stuck = opaque->encoded_write_in_progress || opaque->pcm_blocking_write || !opaque->thread_done;
+    if (!fs_close_unstick(1, stuck))
+        return;
+    if (JNI_OK != SDL_JNI_SetupThreadEnv(&env) || !env)
+        return;
+    SDL_LockMutex(opaque->wakeup_mutex);
+    track = opaque->track_released ? NULL : opaque->atrack;
+    SDL_UnlockMutex(opaque->wakeup_mutex);
+    if (track)
+        SDL_Android_AudioTrack_stop(env, track);
+    if (aout_wait_done(opaque, 400))
+        return;
+    SDL_LockMutex(opaque->wakeup_mutex);
+    track = (!opaque->thread_done && !opaque->track_released) ? opaque->atrack : NULL;
+    if (track) {
+        opaque->atrack = NULL;
+        opaque->track_released = 1;
+    }
+    SDL_UnlockMutex(opaque->wakeup_mutex);
+    if (!track)
+        return;
+    fs_passthrough_log_line("audio close unstick release");
+    SDL_Android_AudioTrack_free(env, track);
+}
+
 static void aout_close_audio(SDL_Aout *aout)
 {
     SDL_Aout_Opaque *opaque = aout->opaque;
     int pcm = 0;
+    int join = 0;
     SDL_Android_AudioTrack *track = NULL;
     if (NULL == opaque->audio_tid) {
         return;
@@ -696,9 +798,8 @@ static void aout_close_audio(SDL_Aout *aout)
     SDL_CondSignal(opaque->wakeup_cond);
     SDL_UnlockMutex(opaque->wakeup_mutex);
 
-    /* Unblock a PCM write that is inside the HAL. Do not stop() while the
-     * audio thread is in pause, flush, or release, and never for an encoded
-     * track. The audio thread still runs pause, flush, stop, release. */
+    /* Unblock a PCM write that is already inside the HAL. Encoded writes
+     * get the same stop only if they are still stuck after the short wait. */
     __sync_synchronize();
     if (pcm && track && opaque->pcm_blocking_write) {
         JNIEnv *env = NULL;
@@ -706,9 +807,23 @@ static void aout_close_audio(SDL_Aout *aout)
             SDL_Android_AudioTrack_stop(env, track);
     }
 
-    SDL_WaitThread(opaque->audio_tid, NULL);
+    if (!aout_wait_done(opaque, fs_close_wait_ms()))
+        aout_unstick_track(aout);
 
-    opaque->audio_tid = NULL;
+    SDL_LockMutex(opaque->wakeup_mutex);
+    if (opaque->thread_done)
+        join = 1;
+    else
+        opaque->abandoned = 1;
+    SDL_UnlockMutex(opaque->wakeup_mutex);
+    if (join) {
+        SDL_WaitThread(opaque->audio_tid, NULL);
+        opaque->audio_tid = NULL;
+    } else {
+        /* Leave the thread joinable. The player object stays alive until
+         * it returns, then the reaper joins and finishes the free. */
+        fs_passthrough_log_line("audio close left stuck thread; player retained");
+    }
 }
 
 static int aout_get_audio_session_id(SDL_Aout *aout)
@@ -726,6 +841,10 @@ static void aout_free_l(SDL_Aout *aout)
     aout_close_audio(aout);
 
     SDL_Aout_Opaque *opaque = aout->opaque;
+    /* The audio thread is still inside a write. It owns this object.
+     * Once it has exited, a later free must reclaim it. */
+    if (opaque && opaque->abandoned && !opaque->thread_done)
+        return;
     if (opaque) {
         free(opaque->buffer);
         opaque->buffer = NULL;
@@ -783,6 +902,24 @@ bool SDL_AoutAndroid_IsObjectOfAudioTrack(SDL_Aout *aout)
         return false;
 
     return aout->opaque_class == &g_audiotrack_class;
+}
+
+int SDL_AoutAndroid_ThreadDone(SDL_Aout *aout)
+{
+    SDL_Aout_Opaque *opaque;
+    if (!aout || !aout->opaque)
+        return 1;
+    opaque = aout->opaque;
+    return opaque->thread_done ? 1 : 0;
+}
+
+int SDL_AoutAndroid_IsAbandoned(SDL_Aout *aout)
+{
+    SDL_Aout_Opaque *opaque;
+    if (!aout || !aout->opaque)
+        return 0;
+    opaque = aout->opaque;
+    return opaque->abandoned ? 1 : 0;
 }
 
 void SDL_Init_AoutAndroid(JNIEnv *env)
