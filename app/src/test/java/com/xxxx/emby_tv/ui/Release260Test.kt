@@ -42,15 +42,50 @@ class Release260Test {
         val path = boxSetItemsPath("user", "box", "token", limit = 80)
         assertTrue(path.contains("ParentId=box"))
         assertTrue(path.contains("IncludeItemTypes=Movie,Series"))
+        assertTrue(path.contains("Recursive=false"))
+        assertFalse(path.contains("Recursive=true"))
         assertTrue(path.contains("Limit=80"))
         assertTrue(path.contains("SortBy=DateCreated"))
         assertTrue(path.contains("SortOrder=Descending"))
+        assertTrue(path.contains("ImageTags"))
+        assertTrue(path.contains("BackdropImageTags"))
+        assertTrue(path.contains("EnableImageTypes=Primary,Backdrop,Thumb"))
         assertEquals("剧情 / 爱情 · PG", EmbyPresentation.collectionMetaLine(listOf("剧情", "爱情"), "PG"))
         assertEquals("", EmbyPresentation.collectionMetaLine(emptyList(), null))
-        val episode = BaseItemDto(id = "e", type = "Episode", seriesId = "s", seriesName = "剧集")
-        val shown = EmbyPresentation.collectionChildrenForDisplay(listOf(movie, episode))
-        assertEquals(listOf("m", "s"), shown.map { it.id })
+        val movieWithArt = movie.copy(
+            name = "电影",
+            imageTags = mapOf("Primary" to "movie-poster"),
+            backdropImageTags = listOf("movie-backdrop"),
+        )
+        val seriesWithArt = BaseItemDto(
+            id = "kept",
+            name = "原剧集",
+            type = "Series",
+            imageTags = mapOf("Primary" to "series-own"),
+            backdropImageTags = listOf("series-own-backdrop"),
+        )
+        val episode = BaseItemDto(
+            id = "e",
+            type = "Episode",
+            seriesId = "s",
+            seriesName = "剧集",
+            seriesPrimaryImageTag = "series-poster",
+            parentBackdropItemId = "s",
+            parentBackdropImageTags = listOf("series-backdrop"),
+        )
+        val shown = EmbyPresentation.collectionChildrenForDisplay(listOf(movieWithArt, seriesWithArt, episode))
+        assertEquals(listOf("m", "kept", "s"), shown.map { it.id })
         assertEquals("Series", shown.last().type)
+        assertEquals("movie-poster", shown.first { it.id == "m" }.imageTags?.get("Primary"))
+        assertEquals(listOf("movie-backdrop"), shown.first { it.id == "m" }.backdropImageTags)
+        assertEquals("series-own", shown.first { it.id == "kept" }.imageTags?.get("Primary"))
+        assertEquals(listOf("series-own-backdrop"), shown.first { it.id == "kept" }.backdropImageTags)
+        val collapsed = shown.first { it.id == "s" }
+        assertEquals("剧集", collapsed.name)
+        assertEquals("series-poster", collapsed.seriesPrimaryImageTag)
+        assertEquals("series-poster", collapsed.imageTags?.get("Primary"))
+        assertEquals("s", collapsed.parentBackdropItemId)
+        assertEquals(listOf("series-backdrop"), collapsed.parentBackdropImageTags)
     }
 
     @Test
