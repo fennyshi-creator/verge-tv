@@ -1,9 +1,11 @@
 package com.xxxx.emby_tv.ui.player
 
 /**
- * Mapping off stays on hardware decode and direct HDR.
- * A GLES device does not turn an explicit shader request into a hidden software video decode.
- * API 31+ hardware color-transfer-request is unchanged when the user turns mapping on.
+ * Mapping off stays on hardware decode and direct HDR, including on an SDR display.
+ * Mapping on prefers the API 31+ MediaCodec color-transfer-request hook.
+ * If that hook is unavailable, the shader tonemap runs, including on GLES.
+ * GLES must not fold that request into a silent direct-unmapped output: a
+ * 2160p PQ frame with no static metadata then plays as audio over a black picture.
  */
 object HdrOutputPlan {
     data class Choice(
@@ -29,16 +31,16 @@ object HdrOutputPlan {
             hardwareRequestAvailable = hardwareRequestAvailable,
         )
         val shader = mode == HdrMap.SHADER
-        val map = shader && !vendorGles
         val request = mode == HdrMap.HARDWARE
-        val window = vendorGles && sourceHdr && !map && !request
-        val applied = if (vendorGles && shader) "direct-unmapped" else mode
+        // Direct HDR on GLES uses the window surface. A shader tonemap and a
+        // color-transfer request both leave that surface so the picture is mapped.
+        val window = vendorGles && sourceHdr && mode == HdrMap.DIRECT
         return Choice(
-            mode = applied,
-            mapHdrToSdr = map,
+            mode = mode,
+            mapHdrToSdr = shader,
             requestHardwareSdr = request,
             windowSurface = window,
-            softwareVideo = map,
+            softwareVideo = shader,
         )
     }
 }

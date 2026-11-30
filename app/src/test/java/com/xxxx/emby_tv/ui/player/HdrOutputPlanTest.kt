@@ -23,7 +23,7 @@ class HdrOutputPlanTest {
     }
 
     @Test
-    fun explicitShaderOnApi28GlesDoesNotForceSoftware() {
+    fun glesApi28MappingOnTonemaps2160pPqInsteadOfDirectUnmapped() {
         val choice = HdrOutputPlan.choose(
             manualOn = true,
             sourceHdr = true,
@@ -31,7 +31,57 @@ class HdrOutputPlanTest {
             api = 28,
             hardwareRequestAvailable = false,
         )
-        assertEquals("direct-unmapped", choice.mode)
+        assertEquals(HdrMap.SHADER, choice.mode)
+        assertTrue(choice.mapHdrToSdr)
+        assertTrue(choice.softwareVideo)
+        assertFalse(choice.requestHardwareSdr)
+        assertFalse(choice.windowSurface)
+        assertFalse(choice.mode == "direct-unmapped")
+    }
+
+    @Test
+    fun glesHookUnavailableFallsBackToShader() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = true,
+            sourceHdr = true,
+            vendorGles = true,
+            api = 31,
+            hardwareRequestAvailable = false,
+        )
+        assertEquals(HdrMap.SHADER, choice.mode)
+        assertTrue(choice.mapHdrToSdr)
+        assertTrue(choice.softwareVideo)
+        assertFalse(choice.requestHardwareSdr)
+        assertFalse(choice.windowSurface)
+    }
+
+    @Test
+    fun glesApi31MappingOnPrefersColorTransferRequest() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = true,
+            sourceHdr = true,
+            vendorGles = true,
+            api = 31,
+            hardwareRequestAvailable = true,
+        )
+        assertEquals(HdrMap.HARDWARE, choice.mode)
+        assertTrue(choice.requestHardwareSdr)
+        assertFalse(choice.mapHdrToSdr)
+        assertFalse(choice.softwareVideo)
+        assertFalse(choice.windowSurface)
+    }
+
+    @Test
+    fun glesMappingOffStaysDirectEvenWhenTheDisplayIsSdr() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = false,
+            sourceHdr = true,
+            vendorGles = true,
+            api = 31,
+            hardwareRequestAvailable = true,
+        )
+        assertEquals(HdrMap.DIRECT, choice.mode)
+        assertFalse(choice.mapHdrToSdr)
         assertFalse(choice.softwareVideo)
         assertTrue(choice.windowSurface)
     }

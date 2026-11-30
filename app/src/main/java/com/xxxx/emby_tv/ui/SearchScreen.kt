@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +78,7 @@ fun SearchScreen(
     onNavigateToSeries: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val repository = remember { EmbyRepository.getInstance(context) }
     // State
     var showSearchDialog by remember { mutableStateOf(false) }
@@ -155,9 +157,11 @@ fun SearchScreen(
         requester = returnFocus,
         scrollTo = { gridState.scrollToItem(it) },
     )
-    LaunchedEffect(searchResults != null) {
-        if (returnId != null) return@LaunchedEffect
+    LaunchedEffect(searchResults != null, showSearchDialog) {
+        if (returnId != null || showSearchDialog) return@LaunchedEffect
         delay(100)
+        if (showSearchDialog) return@LaunchedEffect
+        if (!SearchKeyboard.visible(searchFieldFocused = false)) keyboard?.hide()
         try {
             searchInputFocusRequester.requestFocus()
         } catch (_: IllegalStateException) {
@@ -433,6 +437,7 @@ fun SearchScreen(
             },
             onDismiss = { showSearchDialog = false },
             darkConfirm = true,
+            showImeOnLaunch = false,
         )
     }
 }

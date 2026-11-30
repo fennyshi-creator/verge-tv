@@ -18,9 +18,15 @@ import com.xxxx.emby_tv.R
  */
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import com.xxxx.emby_tv.ui.SearchKeyboard
 import com.xxxx.emby_tv.ui.connect.SearchConfirm
 
 @Composable
@@ -40,8 +46,41 @@ fun TvInputDialog(
     modifier: Modifier = Modifier,
     isNumber: Boolean = false,
     darkConfirm: Boolean = false,
+    showImeOnLaunch: Boolean = true,
 ) {
     var inputText by remember { mutableStateOf(initialValue) }
+    var fieldFocusable by remember { mutableStateOf(showImeOnLaunch) }
+    val fieldFocus = remember { FocusRequester() }
+    val dismissFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(showImeOnLaunch) {
+        if (showImeOnLaunch) return@LaunchedEffect
+        keyboard?.hide()
+        runCatching { dismissFocus.requestFocus() }
+        fieldFocusable = true
+        runCatching { dismissFocus.requestFocus() }
+        keyboard?.hide()
+    }
+
+    val fieldModifier = if (showImeOnLaunch) {
+        Modifier
+    } else {
+        Modifier
+            .focusRequester(fieldFocus)
+            .focusProperties { canFocus = fieldFocusable }
+            .onFocusChanged { state ->
+                if (SearchKeyboard.visible(state.isFocused)) keyboard?.show() else keyboard?.hide()
+            }
+    }
+    val buttonToField = if (showImeOnLaunch) {
+        Modifier
+    } else {
+        Modifier.focusProperties { up = fieldFocus }
+    }
+    val dismissModifier = buttonToField.then(
+        if (showImeOnLaunch) Modifier else Modifier.focusRequester(dismissFocus),
+    )
 
     AlertDialog(
         modifier = modifier,
@@ -55,6 +94,7 @@ fun TvInputDialog(
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = if (isNumber) it.filter { c -> c.isDigit() } else it },
+                modifier = fieldModifier,
                 label = { Text(stringResource(R.string.input_label)) },
                 keyboardOptions = KeyboardOptions(
                     imeAction = ImeAction.Done,
@@ -75,6 +115,7 @@ fun TvInputDialog(
                     onConfirm(inputText)
                     onDismiss()
                 },
+                modifier = buttonToField,
                 colors = if (darkConfirm) darkConfirmColors() else ButtonDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.secondary,
                     focusedContentColor = MaterialTheme.colorScheme.onSecondary,
@@ -88,6 +129,7 @@ fun TvInputDialog(
         dismissButton = {
             Button(
                 onClick = onDismiss,
+                modifier = dismissModifier,
                 colors = if (darkConfirm) darkConfirmColors() else ButtonDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.secondary,
                     focusedContentColor = MaterialTheme.colorScheme.onSecondary,
