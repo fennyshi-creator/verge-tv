@@ -1,9 +1,11 @@
 package com.xxxx.emby_tv.ui.player
 
 /**
- * Mapping off stays on hardware decode and direct HDR.
- * A GLES device does not turn an explicit shader request into a hidden software video decode.
- * API 31+ hardware color-transfer-request is unchanged when the user turns mapping on.
+ * HDR-SDR off stays on hardware decode. On a non-GLES device, mapping on
+ * prefers the API 31 color-transfer request and otherwise the shader.
+ * GLES does not use that shader: software tonemap stutters and stayed black.
+ * A 2160p PQ top-left frame with no static metadata uses hardware OES instead
+ * of the window surface, with the switch on or off.
  */
 object HdrOutputPlan {
     data class Choice(
@@ -20,7 +22,33 @@ object HdrOutputPlan {
         vendorGles: Boolean,
         api: Int,
         hardwareRequestAvailable: Boolean,
+        frameWidth: Int = 0,
+        frameHeight: Int = 0,
+        pq: Boolean = false,
+        chromaTopLeft: Boolean = false,
+        hasMasteringDisplay: Boolean = false,
+        contentLightMaxCll: Int = 0,
+        contentLightMaxFall: Int = 0,
     ): Choice {
+        if (HdrVisibility.hardwareOes(
+                vendorGles,
+                frameWidth,
+                frameHeight,
+                pq,
+                chromaTopLeft,
+                hasMasteringDisplay,
+                contentLightMaxCll,
+                contentLightMaxFall,
+            )
+        ) {
+            return Choice(
+                mode = HdrVisibility.OES,
+                mapHdrToSdr = false,
+                requestHardwareSdr = false,
+                windowSurface = false,
+                softwareVideo = false,
+            )
+        }
         val mode = HdrMap.mode(
             manualOn = manualOn,
             displayHdr = false,
@@ -32,7 +60,7 @@ object HdrOutputPlan {
         val map = shader && !vendorGles
         val request = mode == HdrMap.HARDWARE
         val window = vendorGles && sourceHdr && !map && !request
-        val applied = if (vendorGles && shader) "direct-unmapped" else mode
+        val applied = if (vendorGles && shader) HdrMap.DIRECT else mode
         return Choice(
             mode = applied,
             mapHdrToSdr = map,

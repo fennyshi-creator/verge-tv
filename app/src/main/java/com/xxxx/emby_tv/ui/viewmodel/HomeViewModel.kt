@@ -8,8 +8,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xxxx.emby_tv.data.repository.EmbyRepository
 import com.xxxx.emby_tv.data.model.BaseItemDto
+import com.xxxx.emby_tv.util.CollectionRefresh
 import com.xxxx.emby_tv.util.ErrorHandler
+import com.xxxx.emby_tv.util.HomeLaunch
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -35,24 +38,52 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     init {
-        loadData()
+        showHome(CollectionRefresh.Visit.First)
     }
 
     /**
-     * 加载首页数据
+     * Reloads continue-watching and latest rows.
+     * Returning from detail, library, or search uses this and does not scan box sets.
      */
     fun loadData() {
+        showHome(CollectionRefresh.Visit.Return)
+    }
+
+    /**
+     * Explicit reload. Also refreshes the box catalog once.
+     */
+    fun refresh() {
+        showHome(CollectionRefresh.Visit.User)
+    }
+
+    private fun showHome(visit: CollectionRefresh.Visit) {
         if (!repository.isLoggedIn) {
             resumeItems = emptyList()
             libraryLatestItems = emptyList()
             return
         }
+        val warm: (suspend () -> Unit)? = when (visit) {
+            CollectionRefresh.Visit.Return -> null
+            CollectionRefresh.Visit.First -> {
+                { repository.warmCollectionCatalog(force = false) }
+            }
+            CollectionRefresh.Visit.User -> {
+                { repository.warmCollectionCatalog(force = true) }
+            }
+        }
+        HomeLaunch.start(
+            viewModelScope,
+            loadContent = { loadHomeContent() },
+            warmCollections = warm,
+        )
+    }
 
-        viewModelScope.launch {
-            isLoading = true
-            errorMessage = null
+    private suspend fun loadHomeContent() {
+        isLoading = true
+        errorMessage = null
 
-            try {
+        try {
+            coroutineScope {
                 val resumeDeferred = async {
                     try { repository.getResumeItems() }
                     catch (e: Exception) { errorMessage = e.message; emptyList() }
@@ -64,20 +95,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
                 resumeItems = resumeDeferred.await()
                 libraryLatestItems = latestDeferred.await()
-            } catch (e: Exception) {
-                if (errorMessage == null) errorMessage = e.message
-                resumeItems = emptyList()
-                libraryLatestItems = emptyList()
-            } finally {
-                isLoading = false
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            if (errorMessage == null) errorMessage = e.message
+            resumeItems = emptyList()
+            libraryLatestItems = emptyList()
+        } finally {
+            isLoading = false
         }
     }
-
-    /**
-     * 刷新数据
-     */
-    fun refresh() = loadData()
 
     /**
      * 获取下一集信息

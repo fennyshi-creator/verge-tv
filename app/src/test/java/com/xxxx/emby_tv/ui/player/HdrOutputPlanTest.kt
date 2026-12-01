@@ -23,7 +23,26 @@ class HdrOutputPlanTest {
     }
 
     @Test
-    fun explicitShaderOnApi28GlesDoesNotForceSoftware() {
+    fun fullFramePqTopLeftUsesHardwareOesWithTheSwitchOff() {
+        val choice = chooseProblem(manualOn = false)
+        assertEquals(HdrVisibility.OES, choice.mode)
+        assertFalse(choice.mapHdrToSdr)
+        assertFalse(choice.requestHardwareSdr)
+        assertFalse(choice.softwareVideo)
+        assertFalse(choice.windowSurface)
+    }
+
+    @Test
+    fun fullFramePqTopLeftUsesHardwareOesWithTheSwitchOn() {
+        val choice = chooseProblem(manualOn = true)
+        assertEquals(HdrVisibility.OES, choice.mode)
+        assertFalse(choice.softwareVideo)
+        assertFalse(choice.windowSurface)
+        assertFalse(choice.mapHdrToSdr)
+    }
+
+    @Test
+    fun glesMappingOnDoesNotSoftwareDecode() {
         val choice = HdrOutputPlan.choose(
             manualOn = true,
             sourceHdr = true,
@@ -31,9 +50,93 @@ class HdrOutputPlanTest {
             api = 28,
             hardwareRequestAvailable = false,
         )
-        assertEquals("direct-unmapped", choice.mode)
+        assertEquals(HdrMap.DIRECT, choice.mode)
+        assertFalse(choice.softwareVideo)
+        assertFalse(choice.mapHdrToSdr)
+        assertTrue(choice.windowSurface)
+    }
+
+    @Test
+    fun glesHookUnavailableStaysOnHardware() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = true,
+            sourceHdr = true,
+            vendorGles = true,
+            api = 31,
+            hardwareRequestAvailable = false,
+        )
+        assertEquals(HdrMap.DIRECT, choice.mode)
         assertFalse(choice.softwareVideo)
         assertTrue(choice.windowSurface)
+    }
+
+    @Test
+    fun trialClipStaysOnTheHardwareWindow() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = false,
+            sourceHdr = true,
+            vendorGles = true,
+            api = 28,
+            hardwareRequestAvailable = false,
+            frameWidth = 3840,
+            frameHeight = 1608,
+            pq = true,
+            chromaTopLeft = false,
+        )
+        assertEquals(HdrMap.DIRECT, choice.mode)
+        assertTrue(choice.windowSurface)
+        assertFalse(choice.softwareVideo)
+    }
+
+    @Test
+    fun type0FullFrameStaysOnTheWindow() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = false,
+            sourceHdr = true,
+            vendorGles = true,
+            api = 28,
+            hardwareRequestAvailable = false,
+            frameWidth = 3840,
+            frameHeight = 2160,
+            pq = true,
+            chromaTopLeft = false,
+        )
+        assertTrue(choice.windowSurface)
+        assertFalse(choice.softwareVideo)
+    }
+
+    @Test
+    fun masteringDisplayStaysOnTheWindow() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = false,
+            sourceHdr = true,
+            vendorGles = true,
+            api = 28,
+            hardwareRequestAvailable = false,
+            frameWidth = 3840,
+            frameHeight = 2160,
+            pq = true,
+            chromaTopLeft = true,
+            hasMasteringDisplay = true,
+        )
+        assertTrue(choice.windowSurface)
+        assertFalse(choice.softwareVideo)
+    }
+
+    @Test
+    fun glesApi31MappingOnPrefersColorTransferRequest() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = true,
+            sourceHdr = true,
+            vendorGles = true,
+            api = 31,
+            hardwareRequestAvailable = true,
+        )
+        assertEquals(HdrMap.HARDWARE, choice.mode)
+        assertTrue(choice.requestHardwareSdr)
+        assertFalse(choice.mapHdrToSdr)
+        assertFalse(choice.softwareVideo)
+        assertFalse(choice.windowSurface)
     }
 
     @Test
@@ -45,6 +148,7 @@ class HdrOutputPlanTest {
             api = 28,
             hardwareRequestAvailable = false,
         )
+        assertEquals(HdrMap.SHADER, choice.mode)
         assertTrue(choice.mapHdrToSdr)
         assertTrue(choice.softwareVideo)
         assertFalse(choice.windowSurface)
@@ -73,9 +177,27 @@ class HdrOutputPlanTest {
             vendorGles = true,
             api = 28,
             hardwareRequestAvailable = false,
+            frameWidth = 3840,
+            frameHeight = 1600,
+            pq = false,
         )
         assertEquals(HdrMap.SDR, choice.mode)
         assertFalse(choice.windowSurface)
         assertFalse(choice.softwareVideo)
     }
+
+    private fun chooseProblem(manualOn: Boolean) = HdrOutputPlan.choose(
+        manualOn = manualOn,
+        sourceHdr = true,
+        vendorGles = true,
+        api = 28,
+        hardwareRequestAvailable = false,
+        frameWidth = 3840,
+        frameHeight = 2160,
+        pq = true,
+        chromaTopLeft = true,
+        hasMasteringDisplay = false,
+        contentLightMaxCll = 0,
+        contentLightMaxFall = 0,
+    )
 }

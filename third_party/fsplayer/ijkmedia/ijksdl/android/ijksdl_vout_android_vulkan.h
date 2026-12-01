@@ -105,6 +105,8 @@ void SDL_VoutAndroid_SetBackgroundColor(SDL_Vout *vout, int red, int green, int 
 void SDL_VoutAndroid_SetAllowHDRDirectDisplay(SDL_Vout *vout, int allow);
 /* GLES HDR: MediaCodec draws the window. 0 keeps the SDR external-texture path. */
 void SDL_VoutAndroid_SetHdrWindowOutput(SDL_Vout *vout, int enable);
+/* GLES only. Lets one PQ encode show through the OES texture instead of staying black. */
+void SDL_VoutAndroid_SetAllowPqOes(SDL_Vout *vout, int enable);
 /* 是否正在直显 HDR（iOS 的 directDisplayHDRSupportted） */
 int  SDL_VoutAndroid_IsDirectDisplayHDRSupported(SDL_Vout *vout);
 /* 当前帧是不是 HDR 内容（BT.2020，和 iOS 的 isHDRContent 同规则） */

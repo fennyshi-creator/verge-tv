@@ -919,12 +919,6 @@ fun PlayerScreen(
                     "software=${choice.softwareVideo} decoder=$decoderPreference"
             )
         )
-        if (choice.mode == "direct-unmapped") {
-            android.util.Log.i(
-                "PlayerScreen",
-                "HDR-SDR is on, but this device would have to software-decode to tone-map. Staying on direct hardware.",
-            )
-        }
     }
     // 当前播放器实例是否出现过音频输出错误（播放器重建时自动重置）
     var currentPlayerAudioError by remember { mutableStateOf(false) }

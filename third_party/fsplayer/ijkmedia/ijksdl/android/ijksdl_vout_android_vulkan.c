@@ -510,6 +510,13 @@ void SDL_VoutAndroid_SetHdrWindowOutput(SDL_Vout *vout, int enable)
     fs_gles_renderer_set_hdr_window_output(vout->opaque->gles, enable);
 }
 
+void SDL_VoutAndroid_SetAllowPqOes(SDL_Vout *vout, int enable)
+{
+    if (!vout || !vout->opaque || !vout->opaque->gles)
+        return;
+    fs_gles_renderer_set_allow_pq_oes(vout->opaque->gles, enable);
+}
+
 int SDL_VoutAndroid_IsDirectDisplayHDRSupported(SDL_Vout *vout)
 {
     if (!vout || !vout->opaque)

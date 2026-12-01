@@ -632,6 +632,25 @@ class EmbyRepository private constructor(private val context: Context) {
         )
     }
 
+    /** Loads a saved box catalog into memory. No network. */
+    fun restoreCollectionCache(): Boolean {
+        if (!isLoggedIn) return false
+        return EmbyApi.restoreCollectionCache(context, session.serverUrl!!, session.userId!!)
+    }
+
+    /** Background refresh of box membership. Home content does not wait on this. */
+    suspend fun warmCollectionCatalog(force: Boolean = false) {
+        if (!isLoggedIn) return
+        EmbyApi.warmCollectionCatalog(
+            context,
+            session.serverUrl!!,
+            session.apiKey!!,
+            session.deviceId,
+            session.userId!!,
+            force,
+        )
+    }
+
     suspend fun getSimilarItems(itemId: String, limit: Int = 16): List<BaseItemDto> {
         requireLoggedIn()
         return EmbyApi.getSimilarItems(

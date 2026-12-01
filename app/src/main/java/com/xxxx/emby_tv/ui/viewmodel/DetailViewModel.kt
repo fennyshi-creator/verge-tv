@@ -51,16 +51,28 @@ class DetailViewModel(application: Application) : AndroidViewModel(application) 
         private set
     var errorMessage by mutableStateOf<String?>(null)
         private set
+    /** False until overview and people have been read, or a prefetch already has them. */
+    var detailSettled by mutableStateOf(false)
+        private set
+    /** Bumps when a saved collection catalog is ready so the row can paint. */
+    var collectionCacheTick by mutableStateOf(0)
+        private set
 
     /**
      * 加载媒体详情
      */
     fun loadMediaInfo(mediaId: String) {
+        val preview = com.xxxx.emby_tv.ui.detail.DetailPreviewStore.seed(mediaId)
+        if (mediaInfo?.id != mediaId) {
+            mediaInfo = preview
+            similarItems = emptyList()
+            collections = emptyList()
+            detailSettled = false
+            applyCached(mediaId)
+        }
         viewModelScope.launch {
             isLoading = true
             errorMessage = null
-            mediaInfo = null
-
             try {
                 val info = withContext(Dispatchers.IO) {
                     repository.getMediaInfo(mediaId)
@@ -69,12 +81,14 @@ class DetailViewModel(application: Application) : AndroidViewModel(application) 
                 val currentRicher = current?.id == mediaId &&
                     !current.people.isNullOrEmpty() &&
                     info.people.isNullOrEmpty()
-                if (!currentRicher) {
+                if (!currentRicher && (mediaInfo?.id == mediaId || mediaInfo == null)) {
                     mediaInfo = info
                 }
+                detailSettled = true
             } catch (e: Exception) {
                 errorMessage = e.message
-                mediaInfo = null
+                if (mediaInfo?.id != mediaId) mediaInfo = preview
+                detailSettled = preview != null
             } finally {
                 isLoading = false
             }
@@ -210,7 +224,9 @@ class DetailViewModel(application: Application) : AndroidViewModel(application) 
             similarItems = emptyList()
             collections = emptyList()
             extrasFor = itemId
+            detailSettled = false
         }
+        applyCached(itemId)
         extrasJob = viewModelScope.launch {
             val similarDeferred = async(Dispatchers.IO) {
                 try {
@@ -235,8 +251,9 @@ class DetailViewModel(application: Application) : AndroidViewModel(application) 
             } catch (_: Exception) {
                 null
             }
-            if (detail != null && isActive && mediaInfo?.id == itemId) {
+            if (detail != null && isActive && (mediaInfo?.id == itemId || mediaInfo == null)) {
                 mediaInfo = detail
+                detailSettled = true
             }
             val similar = similarDeferred.await()
             if (isActive && extrasFor == itemId) similarItems = similar
@@ -263,12 +280,39 @@ class DetailViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * 清空数据（用于切换详情时）
      */
+    private fun applyCached(itemId: String) {
+        val restored = repository.restoreCollectionCache()
+        val known = com.xxxx.emby_tv.ui.detail.DetailPreviewStore.hasMembership(
+            repository.serverUrl,
+            repository.userId,
+            itemId,
+        )
+        if (restored || known) collectionCacheTick++
+        val cached = com.xxxx.emby_tv.ui.detail.DetailPreviewStore.bundle(itemId)
+        if (cached != null) {
+            if (cached.item != null) {
+                mediaInfo = cached.item
+                detailSettled = true
+            }
+            similarItems = cached.similar
+            collections = cached.collections
+            return
+        }
+        val indexed = com.xxxx.emby_tv.ui.detail.DetailPreviewStore.cachedCollections(
+            repository.serverUrl,
+            repository.userId,
+            itemId,
+        )
+        if (indexed.isNotEmpty()) collections = indexed
+    }
+
     fun clear() {
         mediaInfo = null
         seasons = null
         episodes = emptyMap()
         resumeItem = null
         similarItems = emptyList()
+        detailSettled = false
     }
 
     // === Suspend 版本的方法（供 Screen 直接调用）===
