@@ -66,7 +66,7 @@ struct FSGLESRenderer {
     int disp_w, disp_h, sar_num, sar_den, auto_z, mode;
     float rotation[3], adjust[3], background[3];
     float matrix[9], offset[3], scale[3];
-    int hdr, tf, allow_hdr, hdr_window_output;
+    int hdr, tf, allow_hdr, hdr_window_output, allow_pq_oes;
     jobject window_surface;
     struct SwsContext *sws;
     AVFrame *converted;
@@ -1443,6 +1443,15 @@ void fs_gles_renderer_set_rotate_degrees(FSGLESRenderer *r, float x, float y, fl
     r->rotation[2] = fmodf(z, 360.f);
     pthread_mutex_unlock(&r->mutex);
 }
+void fs_gles_renderer_set_allow_pq_oes(FSGLESRenderer *r, int enable)
+{
+    if (!r)
+        return;
+    pthread_mutex_lock(&r->mutex);
+    r->allow_pq_oes = enable ? 1 : 0;
+    pthread_mutex_unlock(&r->mutex);
+}
+
 void fs_gles_renderer_set_hdr_window_output(FSGLESRenderer *r, int enable)
 {
     ANativeWindow *window;

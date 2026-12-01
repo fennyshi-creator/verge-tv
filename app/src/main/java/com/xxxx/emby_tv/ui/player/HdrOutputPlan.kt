@@ -1,11 +1,11 @@
 package com.xxxx.emby_tv.ui.player
 
 /**
- * Mapping off stays on hardware decode and direct HDR, including on an SDR display.
- * Mapping on prefers the API 31+ MediaCodec color-transfer-request hook.
- * If that hook is unavailable, the shader tonemap runs, including on GLES.
- * GLES must not fold that request into a silent direct-unmapped output: a
- * 2160p PQ frame with no static metadata then plays as audio over a black picture.
+ * HDR-SDR off stays on hardware decode. On a non-GLES device, mapping on
+ * prefers the API 31 color-transfer request and otherwise the shader.
+ * GLES does not use that shader: software tonemap stutters and stayed black.
+ * A 2160p PQ top-left frame with no static metadata uses hardware OES instead
+ * of the window surface, with the switch on or off.
  */
 object HdrOutputPlan {
     data class Choice(
@@ -22,7 +22,33 @@ object HdrOutputPlan {
         vendorGles: Boolean,
         api: Int,
         hardwareRequestAvailable: Boolean,
+        frameWidth: Int = 0,
+        frameHeight: Int = 0,
+        pq: Boolean = false,
+        chromaTopLeft: Boolean = false,
+        hasMasteringDisplay: Boolean = false,
+        contentLightMaxCll: Int = 0,
+        contentLightMaxFall: Int = 0,
     ): Choice {
+        if (HdrVisibility.hardwareOes(
+                vendorGles,
+                frameWidth,
+                frameHeight,
+                pq,
+                chromaTopLeft,
+                hasMasteringDisplay,
+                contentLightMaxCll,
+                contentLightMaxFall,
+            )
+        ) {
+            return Choice(
+                mode = HdrVisibility.OES,
+                mapHdrToSdr = false,
+                requestHardwareSdr = false,
+                windowSurface = false,
+                softwareVideo = false,
+            )
+        }
         val mode = HdrMap.mode(
             manualOn = manualOn,
             displayHdr = false,
@@ -31,16 +57,16 @@ object HdrOutputPlan {
             hardwareRequestAvailable = hardwareRequestAvailable,
         )
         val shader = mode == HdrMap.SHADER
+        val map = shader && !vendorGles
         val request = mode == HdrMap.HARDWARE
-        // Direct HDR on GLES uses the window surface. A shader tonemap and a
-        // color-transfer request both leave that surface so the picture is mapped.
-        val window = vendorGles && sourceHdr && mode == HdrMap.DIRECT
+        val window = vendorGles && sourceHdr && !map && !request
+        val applied = if (vendorGles && shader) HdrMap.DIRECT else mode
         return Choice(
-            mode = mode,
-            mapHdrToSdr = shader,
+            mode = applied,
+            mapHdrToSdr = map,
             requestHardwareSdr = request,
             windowSurface = window,
-            softwareVideo = shader,
+            softwareVideo = map,
         )
     }
 }

@@ -1,0 +1,17 @@
+#ifndef FS_HDR_VISIBILITY_H
+#define FS_HDR_VISIBILITY_H
+
+/*
+ * Hardware-only path for one GLES failure: 2160p PQ, HEVC chroma location
+ * type 2 (top-left), and no HDR10 static metadata. The window surface stays
+ * black on an SDR display. MediaCodec into the OES texture can still show a
+ * picture; the color may be gray. Every other title stays on its current path.
+ *
+ * pq and chroma_top_left are 0/1. content_light values are MaxCLL and MaxFALL;
+ * 0,0 is not static metadata.
+ */
+int fs_hdr_gles_hardware_oes(int width, int height, int pq, int chroma_top_left,
+                             int has_mastering_display, int content_light_max_cll,
+                             int content_light_max_fall);
+
+#endif

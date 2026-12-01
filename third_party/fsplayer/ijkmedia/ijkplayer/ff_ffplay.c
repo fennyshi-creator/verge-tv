@@ -63,7 +63,9 @@
 #include "ijksdl/ijksdl_log.h"
 #include "ijkavformat/ijkavformat.h"
 #include "libavutil/display.h"
+#include "fs_hdr_visibility.h"
 #include "fs_passthrough.h"
+#include "libavutil/mastering_display_metadata.h"
 #include "fs_audio_plan.h"
 #include "fs_aac_ac3.h"
 #include "fs_aac_ac3_clock.h"
@@ -4592,6 +4594,46 @@ static int ffp_android_mediacodec_wanted(FFPlayer *ffp, enum AVCodecID id)
     }
 }
 
+/*
+ * 2160p PQ, chroma top-left, no HDR10 static metadata. The GLES window is
+ * black on an SDR display. Keep MediaCodec and sample OES. Color may be gray.
+ */
+static void fs_hdr_apply_gles_oes(FFPlayer *ffp, const AVCodecContext *avctx, const AVStream *st)
+{
+    int mastering = 0, cll = 0, fall = 0, oes = 0;
+    if (!ffp || !avctx || !st || !st->codecpar)
+        return;
+#if IS_FFMPEG_6
+    {
+        const AVPacketSideData *md = av_packet_side_data_get(
+            st->codecpar->coded_side_data, st->codecpar->nb_coded_side_data,
+            AV_PKT_DATA_MASTERING_DISPLAY_METADATA);
+        const AVPacketSideData *ll = av_packet_side_data_get(
+            st->codecpar->coded_side_data, st->codecpar->nb_coded_side_data,
+            AV_PKT_DATA_CONTENT_LIGHT_LEVEL);
+        mastering = md && md->data && md->size > 0;
+        if (ll && ll->data && ll->size >= (int)sizeof(AVContentLightMetadata)) {
+            const AVContentLightMetadata *level = (const AVContentLightMetadata *)ll->data;
+            cll = (int)level->MaxCLL;
+            fall = (int)level->MaxFALL;
+        }
+    }
+#endif
+    oes = fs_hdr_gles_hardware_oes(
+        st->codecpar->width, st->codecpar->height,
+        st->codecpar->color_trc == AVCOL_TRC_SMPTE2084,
+        st->codecpar->chroma_location == AVCHROMA_LOC_TOPLEFT,
+        mastering, cll, fall);
+    if (!ffp->vout)
+        return;
+    SDL_VoutAndroid_SetAllowPqOes(ffp->vout, oes);
+    if (!oes)
+        return;
+    ffp->hdr_window_output = 0;
+    SDL_VoutAndroid_SetHdrWindowOutput(ffp->vout, 0);
+    fs_passthrough_log_line("hdr-output path=oes hardware reason=2160-pq-topleft");
+}
+
 /* 硬解时只接受 MediaCodec 输出格式，解码结果留在 GPU 侧。 */
 static enum AVPixelFormat get_hw_format_mediacodec(AVCodecContext *ctx,
                                                    const enum AVPixelFormat *pix_fmts)
@@ -4979,6 +5021,7 @@ static int stream_component_open(FFPlayer *ffp, int stream_index)
     if (avctx->codec_type == AVMEDIA_TYPE_VIDEO &&
         !(st->disposition & AV_DISPOSITION_ATTACHED_PIC) &&
         ffp_android_mediacodec_wanted(ffp, avctx->codec_id)) {
+        fs_hdr_apply_gles_oes(ffp, avctx, st);
         if (ffp_android_mediacodec_init(ffp, avctx, codec) == 0) {
             ALOGI("try use mediacodec accel: %s\n", codec->name);
         } else if (ffp->hdr_window_output) {
