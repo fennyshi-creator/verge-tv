@@ -168,19 +168,47 @@ internal fun boxSetCatalogPath(
     limit: Int = 40,
 ): String {
     return "/Users/$userId/Items?IncludeItemTypes=BoxSet&Recursive=true&StartIndex=$startIndex&Limit=$limit" +
-            "&SortBy=SortName&Fields=ChildCount,PrimaryImageAspectRatio,ImageTags,BackdropImageTags" +
+            "&SortBy=SortName,DateCreated&Fields=ChildCount,PrimaryImageAspectRatio,ImageTags,BackdropImageTags" +
             "&EnableImageTypes=Primary,Backdrop,Thumb&ImageTypeLimit=1" +
             "&X-Emby-Token=$apiKey"
 }
 
-/** Child ids of one box. ParentId alone — an Ids filter returned nothing on this server. */
-internal fun boxSetMemberIdsPath(userId: String, boxId: String, apiKey: String): String {
-    return "/Users/$userId/Items?ParentId=$boxId&Recursive=true&Limit=200&Fields=Id" +
+internal const val BOX_TITLE_MEMBER_PAGE = 200
+
+internal const val BOX_TITLE_MEMBER_PAGES = 8
+
+/**
+ * Direct Movie and Series members of one box.
+ *
+ * [itemId] is matched by the caller against the returned ids. This server
+ * returns nothing when Ids is combined with ParentId, so the id is not sent.
+ * Recursive=true with no type filter returns seasons and episodes; the first
+ * page of those can hide the series. DateCreated then SortName keeps
+ * StartIndex pages from skipping titles that share a name.
+ */
+internal fun boxSetMembershipPath(
+    userId: String,
+    boxId: String,
+    itemId: String,
+    apiKey: String,
+    startIndex: Int = 0,
+    limit: Int = BOX_TITLE_MEMBER_PAGE,
+): String {
+    require(itemId.isNotBlank())
+    val start = if (startIndex > 0) "&StartIndex=$startIndex" else ""
+    return "/Users/$userId/Items?ParentId=$boxId&IncludeItemTypes=Movie,Series&Recursive=false" +
+            "&Limit=$limit$start&SortBy=DateCreated,SortName&SortOrder=Ascending&Fields=Id" +
             "&X-Emby-Token=$apiKey"
 }
 
-internal fun boxSetMembershipPath(userId: String, boxId: String, itemId: String, apiKey: String): String {
-    return boxSetMemberIdsPath(userId, boxId, apiKey)
+/** Next StartIndex, or null when a short page means every title member was read. */
+internal fun nextTitleMemberStart(
+    start: Int,
+    returned: Int,
+    pageSize: Int = BOX_TITLE_MEMBER_PAGE,
+): Int? {
+    if (pageSize <= 0 || returned < pageSize) return null
+    return start + returned
 }
 
 /** Ancestors is a raw array on some servers and an `{Items:[]}` page on others. */
@@ -997,6 +1025,23 @@ object EmbyApi {
             if (complete || (pages == 3 && all.isNotEmpty())) index.rememberCatalog(all)
             all
         }
+        suspend fun titleMemberIds(boxId: String): List<String>? {
+            val ids = linkedSetOf<String>()
+            var start = 0
+            var pages = 0
+            var sawPage = false
+            while (pages < BOX_TITLE_MEMBER_PAGES) {
+                val page = loadOrNull(
+                    boxSetMembershipPath(userId, boxId, itemId, apiKey, startIndex = start),
+                ) ?: break
+                sawPage = true
+                page.mapNotNullTo(ids) { member -> member.id?.takeIf { it.isNotBlank() } }
+                val next = nextTitleMemberStart(start, page.size) ?: return ids.toList()
+                start = next
+                pages++
+            }
+            return if (sawPage) ids.toList() else null
+        }
         val toScan = index.boxesToConfirm(catalog, itemId)
         coroutineScope {
             toScan.map { box ->
@@ -1005,8 +1050,8 @@ object EmbyApi {
                     gate.withPermit {
                         val cached = index.children(id)
                         if (cached != null && itemId in cached) return@withPermit
-                        val members = loadOrNull(boxSetMemberIdsPath(userId, id, apiKey)) ?: return@withPermit
-                        index.rememberChildren(id, members.mapNotNull { it.id })
+                        val members = titleMemberIds(id) ?: return@withPermit
+                        index.rememberChildren(id, members)
                     }
                 }
             }.awaitAll()

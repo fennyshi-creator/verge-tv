@@ -3,8 +3,10 @@ package com.xxxx.emby_tv.ui.motion
 import androidx.compose.runtime.mutableStateOf
 import com.xxxx.emby_tv.data.model.BaseItemDto
 import com.xxxx.emby_tv.data.remote.ancestorsPath
+import com.xxxx.emby_tv.data.remote.BOX_TITLE_MEMBER_PAGE
 import com.xxxx.emby_tv.data.remote.boxSetCatalogPath
 import com.xxxx.emby_tv.data.remote.boxSetMembershipPath
+import com.xxxx.emby_tv.data.remote.nextTitleMemberStart
 import com.xxxx.emby_tv.data.remote.itemAncestorsPath
 import com.xxxx.emby_tv.data.remote.latestItemsPath
 import com.xxxx.emby_tv.data.remote.libraryItemsPath
@@ -198,7 +200,9 @@ class PolishTest {
         val steps = EmbyPresentation.collectionLookupSteps()
         assertTrue(steps.contains("users-ancestors"))
         assertTrue(steps.contains("boxset-catalog-membership"))
+        assertTrue(steps.contains("boxset-title-membership"))
         assertTrue(steps.contains("collection-ids"))
+        assertTrue(!steps.contains("boxset-child-scan"))
         assertTrue(steps.size > 1)
         val box = BaseItemDto(id = "box", name = "合集", type = "BoxSet")
         val rows = EmbyPresentation.mergeCollectionRows(
@@ -217,9 +221,26 @@ class PolishTest {
         assertEquals("box", raw.single().id)
         assertTrue(ancestorsPath("u", "item", "k").contains("/Ancestors"))
         assertTrue(itemAncestorsPath("item", "u", "k").contains("/Items/item/Ancestors"))
-        assertTrue(boxSetCatalogPath("u", "k").contains("IncludeItemTypes=BoxSet"))
-        assertTrue(boxSetMembershipPath("u", "box", "item", "k").contains("ParentId=box"))
-        assertTrue(!boxSetMembershipPath("u", "box", "item", "k").contains("Ids=item"))
+        val catalog = boxSetCatalogPath("u", "k")
+        assertTrue(catalog.contains("IncludeItemTypes=BoxSet"))
+        assertTrue(catalog.contains("SortBy=SortName,DateCreated"))
+        val membership = boxSetMembershipPath("u", "box", "series", "k")
+        assertTrue(membership.contains("ParentId=box"))
+        assertTrue(membership.contains("IncludeItemTypes=Movie,Series"))
+        assertTrue(membership.contains("Recursive=false"))
+        assertTrue(!membership.contains("Recursive=true"))
+        assertTrue(!membership.contains("Ids=series"))
+        assertTrue(membership.contains("Limit=$BOX_TITLE_MEMBER_PAGE"))
+        assertTrue(membership.contains("SortBy=DateCreated,SortName"))
+        val nextPage = boxSetMembershipPath("u", "box", "series", "k", startIndex = BOX_TITLE_MEMBER_PAGE)
+        assertTrue(nextPage.contains("StartIndex=$BOX_TITLE_MEMBER_PAGE"))
+        assertEquals(BOX_TITLE_MEMBER_PAGE, nextTitleMemberStart(0, BOX_TITLE_MEMBER_PAGE) ?: -1)
+        assertEquals(null, nextTitleMemberStart(0, 12))
+        val episodes = List(BOX_TITLE_MEMBER_PAGE) { "episode-$it" }
+        assertTrue(!EmbyPresentation.boxContainsTitle(episodes, "series"))
+        val titles = listOf("movie", "series", "other-series")
+        assertTrue(EmbyPresentation.boxContainsTitle(titles, "series"))
+        assertTrue(EmbyPresentation.boxContainsTitle(titles, "movie"))
         assertTrue(EmbyPresentation.boxContainsTitle(listOf("self", "other"), "self"))
         val bound = EmbyPresentation.visibleCollectionRows(
             listOf(box to listOf(BaseItemDto(id = "other", name = "另一部"))),

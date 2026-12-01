@@ -618,7 +618,9 @@ object EmbyPresentation {
 
     /**
      * Ancestors alone missed box sets on the 2.0.39 projector test. Membership
-     * is the union of every source [collectionLookupSteps] names.
+     * is the union of every source [collectionLookupSteps] names. The last step
+     * reads direct Movie and Series members. A recursive untyped child page
+     * fills up with seasons and episodes and drops the series.
      */
     fun collectionLookupSteps(): List<String> = listOf(
         "users-ancestors",
@@ -626,7 +628,7 @@ object EmbyPresentation {
         "collection-ids",
         "parent-boxset",
         "boxset-catalog-membership",
-        "boxset-child-scan",
+        "boxset-title-membership",
     )
 
     fun boxContainsTitle(memberIds: List<String?>, currentId: String?): Boolean {
