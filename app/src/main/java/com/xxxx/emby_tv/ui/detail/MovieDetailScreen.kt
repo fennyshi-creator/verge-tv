@@ -122,18 +122,28 @@ fun MovieDetailConnected(
     detailViewModel: DetailViewModel,
     serverUrl: String,
     apiKey: String = "",
+    openedId: String = "",
     onPlay: (item: BaseItemDto, sourceId: String?, fromStart: Boolean) -> Unit,
     onOpenSimilar: (BaseItemDto) -> Unit,
     onOpenPerson: (String) -> Unit = {},
 ) {
-    val item = detailViewModel.mediaInfo ?: return
+    val item = detailViewModel.mediaInfo?.takeIf { openedId.isBlank() || it.id == openedId }
+        ?: DetailPreviewStore.seed(openedId).takeIf { openedId.isNotBlank() }
+        ?: detailViewModel.mediaInfo
+        ?: return
     LaunchedEffect(item.id) {
         item.id?.let { detailViewModel.loadMovieExtras(it) }
     }
+    val userId = com.xxxx.emby_tv.data.repository.EmbyRepository.getInstance(
+        androidx.compose.ui.platform.LocalContext.current,
+    ).userId
+    val slots = DetailPreviewStore.slotsFor(serverUrl, userId, item, detailViewModel.collections)
     MovieDetailPage(
         item = item,
         similar = detailViewModel.similarItems,
         collections = detailViewModel.collections,
+        collectionSlots = slots,
+        awaitingCopy = !detailViewModel.detailSettled && item.overview.isNullOrBlank(),
         serverUrl = serverUrl,
         apiKey = apiKey,
         onPlay = { sourceId, fromStart -> onPlay(item, sourceId, fromStart) },
@@ -155,6 +165,8 @@ fun MovieDetailPage(
     item: BaseItemDto,
     similar: List<BaseItemDto>,
     collections: List<Pair<BaseItemDto, List<BaseItemDto>>> = emptyList(),
+    collectionSlots: List<com.xxxx.emby_tv.util.DetailAhead.Slot>? = null,
+    awaitingCopy: Boolean = false,
     serverUrl: String,
     apiKey: String = "",
     onPlay: (String?, Boolean) -> Unit,
@@ -171,7 +183,13 @@ fun MovieDetailPage(
     val playFocus = remember { FocusRequester() }
     val castFocus = remember { FocusRequester() }
     val similarFocus = remember { FocusRequester() }
-    val boundCollections = EmbyPresentation.visibleCollectionRows(collections)
+    val boundCollections = if (collectionSlots != null) {
+        collectionSlots.map { slot ->
+            BaseItemDto(id = slot.boxId, name = slot.title, type = "BoxSet") to slot.works
+        }
+    } else {
+        EmbyPresentation.visibleCollectionRows(collections).map { it.first to it.second as List<BaseItemDto>? }
+    }
     val boxFocus = remember { mutableMapOf<String, FocusRequester>() }
     fun focusFor(id: String): FocusRequester = boxFocus.getOrPut(id) { FocusRequester() }
     val people = item.people.orEmpty().filter { it.name?.isNotBlank() == true }
@@ -330,6 +348,7 @@ fun MovieDetailPage(
                     Modifier
                         .padding(horizontal = 48.dp)
                         .onSizeChanged { titleHeight = with(density) { it.height.toDp() } },
+                    awaitingCopy = awaitingCopy,
                 )
                 Spacer(Modifier.height(18.dp))
                 ActionRow(
@@ -358,7 +377,16 @@ fun MovieDetailPage(
                 )
                 }
                 }
-                if (people.isNotEmpty()) {
+                if (people.isEmpty() && awaitingCopy) {
+                    com.xxxx.emby_tv.ui.motion.BreathingCards(
+                        count = 6,
+                        width = 92.dp,
+                        height = 92.dp,
+                        gap = 16.dp,
+                        corner = 46.dp,
+                        modifier = Modifier.padding(start = 48.dp, top = 18.dp),
+                    )
+                } else if (people.isNotEmpty()) {
                     Column(Modifier.onGloballyPositioned {
                         val y = (it.positionInRoot().y - columnRoot + scrollState.value).toInt()
                         stage.record(1, y)
@@ -376,7 +404,7 @@ fun MovieDetailPage(
                             onOpenPerson(id)
                         },
                         up = playFocus,
-                        down = boundCollections.firstOrNull()?.first?.id?.let { focusFor(it) }
+                        down = boundCollections.firstOrNull { it.second != null }?.first?.id?.let { focusFor(it) }
                             ?: if (similar.isNotEmpty()) similarFocus else null,
                         forceFocused = castReturn != null || forceFocus == DetailFocus.Cast,
                         onFocused = {
@@ -389,12 +417,29 @@ fun MovieDetailPage(
                 boundCollections.forEachIndexed { index, (box, works) ->
                     val row = 2 + index
                     val boxId = box.id.orEmpty()
+                    val previous = boundCollections.take(index).lastOrNull { it.second != null }?.first?.id
+                    val next = boundCollections.drop(index + 1).firstOrNull { it.second != null }?.first?.id
                     androidx.compose.runtime.key(boxId) {
                     Column(Modifier.onGloballyPositioned {
                         val y = (it.positionInRoot().y - columnRoot + scrollState.value).toInt()
                         stage.record(row, y)
                     }) {
-                        SectionLabel(EmbyPresentation.collectionRowTitle(box.name.orEmpty()))
+                        if (box.name.isNullOrBlank()) {
+                            com.xxxx.emby_tv.ui.motion.BreathingBlock(
+                                Modifier.padding(start = 48.dp, top = 18.dp).width(220.dp).height(18.dp),
+                            )
+                        } else {
+                            SectionLabel(box.name.orEmpty())
+                        }
+                        if (works == null) {
+                            com.xxxx.emby_tv.ui.motion.BreathingCards(
+                                count = 5,
+                                width = 220.dp,
+                                height = 124.dp,
+                                gap = 16.dp,
+                                modifier = Modifier.padding(start = 48.dp),
+                            )
+                        } else {
                         DetailSlotRow(
                             count = works.size,
                             cardWidth = 220.dp,
@@ -402,9 +447,8 @@ fun MovieDetailPage(
                             gap = 16.dp,
                             cornerIsCircle = false,
                             focusRequester = focusFor(boxId),
-                            up = if (index == 0) castFocus else focusFor(boundCollections[index - 1].first.id.orEmpty()),
-                            down = boundCollections.getOrNull(index + 1)?.first?.id?.let { focusFor(it) }
-                                ?: if (similar.isNotEmpty()) similarFocus else null,
+                            up = previous?.let { focusFor(it) } ?: if (people.isNotEmpty()) castFocus else playFocus,
+                            down = next?.let { focusFor(it) } ?: if (similar.isNotEmpty()) similarFocus else null,
                             forceFocused = false,
                             peekPrevious = true,
                             onActivate = { onOpenSimilar(works[it]) },
@@ -415,6 +459,7 @@ fun MovieDetailPage(
                             onIndex = { i ->
                                 artWash = if (serverUrl.isBlank()) null else EmbyPresentation.landscapeImageUrl(serverUrl, works[i])
                             },
+                            prefetchItems = works,
                             caption = { i ->
                                 HomeText(works[i].name.orEmpty(), 14.sp, Color.White, maxLines = 1, textAlign = TextAlign.Center, modifier = Modifier.width(220.dp).padding(top = 8.dp))
                             },
@@ -427,6 +472,7 @@ fun MovieDetailPage(
                                 contentDescription = works[i].name,
                                 modifier = Modifier.fillMaxSize(),
                             )
+                        }
                         }
                     }
                     }
@@ -441,7 +487,7 @@ fun MovieDetailPage(
                         items = similar,
                         serverUrl = serverUrl,
                         focusRequester = similarFocus,
-                        up = boundCollections.lastOrNull()?.first?.id?.let { focusFor(it) }
+                        up = boundCollections.lastOrNull { it.second != null }?.first?.id?.let { focusFor(it) }
                             ?: if (people.isNotEmpty()) castFocus else playFocus,
                         forceFocused = forceFocus == DetailFocus.Similar,
                         onFocused = {
@@ -477,6 +523,7 @@ private fun TitleBlockSpaced(
     serverUrl: String,
     source: MediaSourceInfoDto? = null,
     modifier: Modifier = Modifier,
+    awaitingCopy: Boolean = false,
 ) {
     val raw = EmbyPresentation.displayName(item)
     val genres = EmbyPresentation.genresLine(item)
@@ -530,7 +577,9 @@ private fun TitleBlockSpaced(
             }
         }
         val overview = item.overview.orEmpty()
-        if (overview.isNotBlank()) {
+        if (overview.isBlank() && awaitingCopy) {
+            com.xxxx.emby_tv.ui.motion.BreathingLines()
+        } else if (overview.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
             HomeText(
                 text = overview,
@@ -913,7 +962,11 @@ private fun SimilarRow(
         onFocused = onFocused,
         onIndex = onIndex,
         peekPrevious = true,
-        onActivate = { onOpen(items[it]) },
+        onActivate = {
+            DetailPreviewStore.note(items[it])
+            onOpen(items[it])
+        },
+        prefetchItems = items,
         caption = { index ->
             HomeText(
                 items[index].name.orEmpty(),
@@ -955,6 +1008,7 @@ internal fun DetailSlotRow(
     peekPrevious: Boolean = false,
     onFocused: () -> Unit = {},
     onIndex: (Int) -> Unit = {},
+    prefetchItems: List<BaseItemDto> = emptyList(),
     caption: @Composable (Int) -> Unit,
     art: @Composable BoxScope.(Int) -> Unit,
 ) {
@@ -988,6 +1042,17 @@ internal fun DetailSlotRow(
         )
         val focusIndex = (windowStart + slot).coerceIn(0, count - 1)
         val liftCards = !cornerIsCircle
+        val prefetchContext = androidx.compose.ui.platform.LocalContext.current
+        LaunchedEffect(focusIndex, rowFocused, forceFocused, prefetchItems) {
+            if (!(rowFocused || forceFocused)) return@LaunchedEffect
+            val item = prefetchItems.getOrNull(focusIndex) ?: return@LaunchedEffect
+            try {
+                DetailPreviewStore.watch(prefetchContext, item)
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                DetailPreviewStore.cancelFlight(item.id)
+            }
+        }
         LaunchedEffect(focusIndex, rowFocused, forceFocused) {
             if (rowFocused || forceFocused) onIndex(focusIndex)
         }
@@ -1024,6 +1089,7 @@ internal fun DetailSlotRow(
                         }
                         Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                             if (com.xxxx.emby_tv.ui.library.LibraryActivation.opensOn(event.type, event.key)) {
+                                prefetchItems.getOrNull(focusIndex)?.let { DetailPreviewStore.note(it) }
                                 onActivate(focusIndex)
                             }
                             true

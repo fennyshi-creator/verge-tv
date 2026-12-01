@@ -91,12 +91,16 @@ fun SeriesDetailConnected(
     detailViewModel: DetailViewModel,
     serverUrl: String,
     apiKey: String = "",
+    openedId: String = "",
     onPlay: (BaseItemDto, String?, Boolean) -> Unit,
     onOpenSeries: (String) -> Unit,
     onOpenMovie: (String) -> Unit,
     onOpenPerson: (String) -> Unit = {},
 ) {
-    val item = detailViewModel.mediaInfo ?: return
+    val item = detailViewModel.mediaInfo?.takeIf { openedId.isBlank() || it.id == openedId }
+        ?: DetailPreviewStore.seed(openedId).takeIf { openedId.isNotBlank() }
+        ?: detailViewModel.mediaInfo
+        ?: return
     LaunchedEffect(item.id) {
         item.id?.let { detailViewModel.loadSeriesDetail(it) }
     }
@@ -120,6 +124,15 @@ fun SeriesDetailConnected(
         resume = detailViewModel.resumeItem,
         similar = detailViewModel.similarItems,
         collections = detailViewModel.collections,
+        collectionSlots = DetailPreviewStore.slotsFor(
+            serverUrl,
+            com.xxxx.emby_tv.data.repository.EmbyRepository.getInstance(
+                androidx.compose.ui.platform.LocalContext.current,
+            ).userId,
+            item,
+            detailViewModel.collections,
+        ),
+        awaitingCopy = !detailViewModel.detailSettled && item.overview.isNullOrBlank(),
         selectedSeason = seasonIndex,
         serverUrl = serverUrl,
         apiKey = apiKey,
@@ -153,6 +166,8 @@ fun SeriesDetailPage(
     resume: BaseItemDto?,
     similar: List<BaseItemDto>,
     collections: List<Pair<BaseItemDto, List<BaseItemDto>>> = emptyList(),
+    collectionSlots: List<com.xxxx.emby_tv.util.DetailAhead.Slot>? = null,
+    awaitingCopy: Boolean = false,
     selectedSeason: Int,
     serverUrl: String,
     apiKey: String = "",
@@ -175,7 +190,13 @@ fun SeriesDetailPage(
     val episodeFocus = remember { FocusRequester() }
     val castFocus = remember { FocusRequester() }
     val similarFocus = remember { FocusRequester() }
-    val boundCollections = EmbyPresentation.visibleCollectionRows(collections)
+    val boundCollections = if (collectionSlots != null) {
+        collectionSlots.map { slot ->
+            BaseItemDto(id = slot.boxId, name = slot.title, type = "BoxSet") to slot.works
+        }
+    } else {
+        EmbyPresentation.visibleCollectionRows(collections).map { it.first to it.second as List<BaseItemDto>? }
+    }
     val boxFocus = remember { mutableMapOf<String, FocusRequester>() }
     fun focusFor(id: String): FocusRequester = boxFocus.getOrPut(id) { FocusRequester() }
     val people = series.people.orEmpty().filter { it.name?.isNotBlank() == true }
@@ -328,6 +349,7 @@ fun SeriesDetailPage(
                     Modifier
                         .padding(horizontal = 48.dp)
                         .onSizeChanged { titleHeight = with(density) { it.height.toDp() } },
+                    awaitingCopy = awaitingCopy,
                 )
                 Spacer(Modifier.height(16.dp))
                 ActionRow(
@@ -479,12 +501,29 @@ fun SeriesDetailPage(
                 }
                 boundCollections.forEachIndexed { index, (box, works) ->
                     val boxId = box.id.orEmpty()
+                    val previous = boundCollections.take(index).lastOrNull { it.second != null }?.first?.id
+                    val next = boundCollections.drop(index + 1).firstOrNull { it.second != null }?.first?.id
                     androidx.compose.runtime.key(boxId) {
                     Column(Modifier.onGloballyPositioned {
                         val y = (it.positionInRoot().y - columnRoot + scrollState.value).toInt()
                         stage.record(3 + index, y)
                     }) {
-                    SectionLabel(EmbyPresentation.collectionRowTitle(box.name.orEmpty()))
+                    if (box.name.isNullOrBlank()) {
+                        com.xxxx.emby_tv.ui.motion.BreathingBlock(
+                            Modifier.padding(start = 48.dp, top = 18.dp).width(220.dp).height(18.dp),
+                        )
+                    } else {
+                        SectionLabel(box.name.orEmpty())
+                    }
+                    if (works == null) {
+                        com.xxxx.emby_tv.ui.motion.BreathingCards(
+                            count = 5,
+                            width = 220.dp,
+                            height = 124.dp,
+                            gap = 16.dp,
+                            modifier = Modifier.padding(start = 48.dp),
+                        )
+                    } else {
                     DetailSlotRow(
                         count = works.size,
                         cardWidth = 220.dp,
@@ -492,13 +531,8 @@ fun SeriesDetailPage(
                         gap = 16.dp,
                         cornerIsCircle = false,
                         focusRequester = focusFor(boxId),
-                        up = when {
-                            index > 0 -> focusFor(boundCollections[index - 1].first.id.orEmpty())
-                            people.isNotEmpty() -> castFocus
-                            else -> episodeFocus
-                        },
-                        down = boundCollections.getOrNull(index + 1)?.first?.id?.let { focusFor(it) }
-                            ?: if (similar.isNotEmpty()) similarFocus else null,
+                        up = previous?.let { focusFor(it) } ?: if (people.isNotEmpty()) castFocus else episodeFocus,
+                        down = next?.let { focusFor(it) } ?: if (similar.isNotEmpty()) similarFocus else null,
                         forceFocused = false,
                         peekPrevious = true,
                         onActivate = { onOpenSimilar(works[it]) },
@@ -509,6 +543,7 @@ fun SeriesDetailPage(
                         onIndex = { i ->
                             artWash = if (serverUrl.isBlank()) null else EmbyPresentation.landscapeImageUrl(serverUrl, works[i])
                         },
+                        prefetchItems = works,
                         caption = { i ->
                             HomeText(works[i].name.orEmpty(), 14.sp, Color.White, maxLines = 1, modifier = Modifier.width(220.dp).padding(top = 8.dp))
                         },
@@ -521,6 +556,7 @@ fun SeriesDetailPage(
                             contentDescription = works[i].name,
                             modifier = Modifier.fillMaxSize(),
                         )
+                    }
                     }
                     }
                     }
@@ -538,12 +574,16 @@ fun SeriesDetailPage(
                         gap = 16.dp,
                         cornerIsCircle = false,
                         focusRequester = similarFocus,
-                        up = boundCollections.lastOrNull()?.first?.id?.let { focusFor(it) }
+                        up = boundCollections.lastOrNull { it.second != null }?.first?.id?.let { focusFor(it) }
                             ?: if (people.isNotEmpty()) castFocus else episodeFocus,
                         down = null,
                         forceFocused = forceFocus == SeriesFocus.Similar,
                         peekPrevious = true,
-                        onActivate = { onOpenSimilar(similar[it]) },
+                        onActivate = {
+                            DetailPreviewStore.note(similar[it])
+                            onOpenSimilar(similar[it])
+                        },
+                        prefetchItems = similar,
                         onFocused = {
                             focusKey = "similar"
                             dockRow(3 + boundCollections.size)
@@ -595,6 +635,7 @@ private fun SeriesTitleBlock(
     serverUrl: String,
     source: com.xxxx.emby_tv.data.model.MediaSourceInfoDto? = null,
     modifier: Modifier = Modifier,
+    awaitingCopy: Boolean = false,
 ) {
     val genres = EmbyPresentation.genresLine(series)
     val rating = series.officialRating.orEmpty()
@@ -644,12 +685,17 @@ private fun SeriesTitleBlock(
                 HomeText(score, 12.sp, Color(0xFFE4E4E4))
             }
         }
+        if (episode == null && awaitingCopy && series.overview.isNullOrBlank()) {
+            com.xxxx.emby_tv.ui.motion.BreathingLines()
+        }
         if (episode != null) {
             val code = EmbyPresentation.episodeHeading(episode)
             Spacer(Modifier.height(8.dp))
             HomeText(code, 13.sp, Color.White, fontWeight = FontWeight.Medium)
             val overview = episode.overview?.takeIf { it.isNotBlank() } ?: series.overview.orEmpty()
-            if (overview.isNotBlank()) {
+            if (overview.isBlank() && awaitingCopy) {
+                com.xxxx.emby_tv.ui.motion.BreathingLines()
+            } else if (overview.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 HomeText(overview, 13.sp, Color(0xFFE8E8E8), maxLines = 2)
             }

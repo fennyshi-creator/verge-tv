@@ -375,10 +375,17 @@ internal fun LibraryPosterRow(
 ) {
     val col = selectedCol.coerceIn(0, cells.lastIndex)
     val soundView = androidx.compose.ui.platform.LocalView.current
+    val prefetchContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(focused, col, cells) {
         if (!focused || serverUrl.isBlank()) return@LaunchedEffect
         val item = cells.getOrNull(col) ?: return@LaunchedEffect
         onWash(Utils.getImageUrl(serverUrl, item, false))
+        try {
+            com.xxxx.emby_tv.ui.detail.DetailPreviewStore.watch(prefetchContext, item)
+            kotlinx.coroutines.awaitCancellation()
+        } finally {
+            com.xxxx.emby_tv.ui.detail.DetailPreviewStore.cancelFlight(item.id)
+        }
     }
     val focusMod = if (!focusEnabled) {
         Modifier
@@ -436,7 +443,10 @@ internal fun LibraryPosterRow(
                         }
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        if (LibraryActivation.opensOn(event.type, event.key)) onOpen(cells[col])
+                        if (LibraryActivation.opensOn(event.type, event.key)) {
+                            com.xxxx.emby_tv.ui.detail.DetailPreviewStore.note(cells[col])
+                            onOpen(cells[col])
+                        }
                         true
                     }
                     else -> false

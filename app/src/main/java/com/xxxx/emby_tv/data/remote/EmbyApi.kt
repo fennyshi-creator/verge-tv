@@ -974,7 +974,7 @@ object EmbyApi {
             val shown = loadOrNull(boxSetItemsPath(userId, boxId, apiKey)) ?: return
             index.rememberWorks(boxId, shown)
         }
-        direct.keys.forEach { ensureWorks(it, force = true) }
+        direct.keys.forEach { ensureWorks(it, force = false) }
         val early = index.rowsFor(itemId, direct.values.toList())
         if (early.isNotEmpty()) onPartial(early)
 
@@ -1016,7 +1016,7 @@ object EmbyApi {
             members.map { box ->
                 async {
                     val id = box.id ?: return@async
-                    gate.withPermit { ensureWorks(id, force = true) }
+                    gate.withPermit { ensureWorks(id, force = false) }
                 }
             }.awaitAll()
         }

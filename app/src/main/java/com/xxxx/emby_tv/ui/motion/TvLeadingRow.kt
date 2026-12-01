@@ -151,6 +151,16 @@ fun TvLeadingRow(
         LaunchedEffect(focusedIndex, rowFocused) {
             if (rowFocused || forceFocused) onFocusedIndex?.invoke(focusedIndex)
         }
+        LaunchedEffect(focusedIndex, rowFocused, forceFocused) {
+            if (!(rowFocused || forceFocused)) return@LaunchedEffect
+            val item = items.getOrNull(focusedIndex) ?: return@LaunchedEffect
+            try {
+                com.xxxx.emby_tv.ui.detail.DetailPreviewStore.watch(prefetchContext, item)
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                com.xxxx.emby_tv.ui.detail.DetailPreviewStore.cancelFlight(item.id)
+            }
+        }
         LaunchedEffect(windowStart, focusedIndex, imageUrls, backdropUrls, pageResumed) {
             if (!com.xxxx.emby_tv.ui.home.PageWork.runs(pageResumed)) return@LaunchedEffect
             val jobs = mutableListOf<coil3.request.Disposable>()
@@ -200,7 +210,10 @@ fun TvLeadingRow(
                         Key.DirectionLeft -> if (slot == 0 && windowStart == 0) false else { noteRepeat(); moveLeft(); true }
                         Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                             if (LibraryActivation.opensOn(event.type, event.key)) {
-                                if (focusedIndex >= items.size) onTrailing?.invoke() else onActivate(items[focusedIndex])
+                                if (focusedIndex >= items.size) onTrailing?.invoke() else {
+                                    com.xxxx.emby_tv.ui.detail.DetailPreviewStore.note(items[focusedIndex])
+                                    onActivate(items[focusedIndex])
+                                }
                             }
                             true
                         }
@@ -229,7 +242,10 @@ fun TvLeadingRow(
                                     .width(cardWidth)
                                     .height(cardHeight)
                                     .focusProperties { canFocus = false }
-                                    .clickable { onActivate(item) },
+                                    .clickable {
+                                        com.xxxx.emby_tv.ui.detail.DetailPreviewStore.note(item)
+                                        onActivate(item)
+                                    },
                                 focused = active,
                                 shape = shape,
                                 lift = true,

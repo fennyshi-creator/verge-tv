@@ -64,7 +64,8 @@ fun MediaDetailScreen(
     val repository = remember { EmbyRepository.getInstance(context) }
     val serverUrl = repository.serverUrl ?: ""
     
-    val mediaInfo = detailViewModel.mediaInfo
+    val mediaInfo = detailViewModel.mediaInfo?.takeIf { it.id == seriesId }
+        ?: com.xxxx.emby_tv.ui.detail.DetailPreviewStore.seed(seriesId)
     val playButtonFocusRequester = remember { FocusRequester() }
 
     // Series Data State
@@ -112,14 +113,18 @@ fun MediaDetailScreen(
     }
 
     if (mediaInfo == null) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = Color.White)
+        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF100E0C))) {
+            Column(Modifier.padding(horizontal = 48.dp, vertical = 72.dp)) {
+                com.xxxx.emby_tv.ui.motion.BreathingBlock(Modifier.width(280.dp).height(36.dp))
+                com.xxxx.emby_tv.ui.motion.BreathingLines()
+            }
         }
     } else if (mediaInfo.isSeries) {
         SeriesDetailConnected(
             detailViewModel = detailViewModel,
             serverUrl = serverUrl,
             apiKey = repository.apiKey.orEmpty(),
+            openedId = seriesId,
             onPlay = onPlaySeries,
             onOpenSeries = onNavigateToSeries,
             onOpenMovie = onOpenMovie,
@@ -130,6 +135,7 @@ fun MediaDetailScreen(
             detailViewModel = detailViewModel,
             serverUrl = serverUrl,
             apiKey = repository.apiKey.orEmpty(),
+            openedId = seriesId,
             onPlay = onPlayMovie,
             onOpenSimilar = { similar ->
                 val id = similar.id ?: return@MovieDetailConnected
