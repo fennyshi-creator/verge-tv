@@ -137,7 +137,12 @@ fun MovieDetailConnected(
     val userId = com.xxxx.emby_tv.data.repository.EmbyRepository.getInstance(
         androidx.compose.ui.platform.LocalContext.current,
     ).userId
-    val slots = DetailPreviewStore.slotsFor(serverUrl, userId, item, detailViewModel.collections)
+    // Reading the tick recomposes after a saved catalog is restored.
+    val slots = if (detailViewModel.collectionCacheTick < 0) {
+        emptyList()
+    } else {
+        DetailPreviewStore.slotsFor(serverUrl, userId, item, detailViewModel.collections)
+    }
     MovieDetailPage(
         item = item,
         similar = detailViewModel.similarItems,

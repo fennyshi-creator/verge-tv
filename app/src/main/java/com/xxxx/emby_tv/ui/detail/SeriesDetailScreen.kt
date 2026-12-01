@@ -124,7 +124,9 @@ fun SeriesDetailConnected(
         resume = detailViewModel.resumeItem,
         similar = detailViewModel.similarItems,
         collections = detailViewModel.collections,
-        collectionSlots = DetailPreviewStore.slotsFor(
+        collectionSlots = if (detailViewModel.collectionCacheTick < 0) {
+            emptyList()
+        } else DetailPreviewStore.slotsFor(
             serverUrl,
             com.xxxx.emby_tv.data.repository.EmbyRepository.getInstance(
                 androidx.compose.ui.platform.LocalContext.current,

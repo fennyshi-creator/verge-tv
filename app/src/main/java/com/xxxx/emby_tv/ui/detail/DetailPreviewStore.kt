@@ -42,6 +42,11 @@ object DetailPreviewStore {
 
     fun bundle(id: String): Bundle? = bundles[id]
 
+    fun hasMembership(server: String?, user: String?, itemId: String): Boolean {
+        if (server.isNullOrBlank() || user.isNullOrBlank() || itemId.isBlank()) return false
+        return CollectionMemory.index(server, user).memberBoxes(itemId, emptyList()).isNotEmpty()
+    }
+
     fun cachedCollections(server: String?, user: String?, itemId: String): List<Pair<BaseItemDto, List<BaseItemDto>>> {
         if (server.isNullOrBlank() || user.isNullOrBlank() || itemId.isBlank()) return emptyList()
         return CollectionMemory.index(server, user).rowsFor(itemId, emptyList())

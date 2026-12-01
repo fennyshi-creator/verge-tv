@@ -9,7 +9,9 @@ import androidx.lifecycle.viewModelScope
 import com.xxxx.emby_tv.data.repository.EmbyRepository
 import com.xxxx.emby_tv.data.model.BaseItemDto
 import com.xxxx.emby_tv.util.ErrorHandler
+import com.xxxx.emby_tv.util.HomeLaunch
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -48,11 +50,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        viewModelScope.launch {
-            isLoading = true
-            errorMessage = null
+        HomeLaunch.start(
+            viewModelScope,
+            loadContent = { loadHomeContent() },
+            warmCollections = { repository.warmCollectionCatalog() },
+        )
+    }
 
-            try {
+    private suspend fun loadHomeContent() {
+        isLoading = true
+        errorMessage = null
+
+        try {
+            coroutineScope {
                 val resumeDeferred = async {
                     try { repository.getResumeItems() }
                     catch (e: Exception) { errorMessage = e.message; emptyList() }
@@ -64,13 +74,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
                 resumeItems = resumeDeferred.await()
                 libraryLatestItems = latestDeferred.await()
-            } catch (e: Exception) {
-                if (errorMessage == null) errorMessage = e.message
-                resumeItems = emptyList()
-                libraryLatestItems = emptyList()
-            } finally {
-                isLoading = false
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            if (errorMessage == null) errorMessage = e.message
+            resumeItems = emptyList()
+            libraryLatestItems = emptyList()
+        } finally {
+            isLoading = false
         }
     }
 

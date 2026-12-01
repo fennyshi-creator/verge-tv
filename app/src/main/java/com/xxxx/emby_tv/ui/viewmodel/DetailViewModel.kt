@@ -54,6 +54,9 @@ class DetailViewModel(application: Application) : AndroidViewModel(application) 
     /** False until overview and people have been read, or a prefetch already has them. */
     var detailSettled by mutableStateOf(false)
         private set
+    /** Bumps when a saved collection catalog is ready so the row can paint. */
+    var collectionCacheTick by mutableStateOf(0)
+        private set
 
     /**
      * 加载媒体详情
@@ -278,6 +281,13 @@ class DetailViewModel(application: Application) : AndroidViewModel(application) 
      * 清空数据（用于切换详情时）
      */
     private fun applyCached(itemId: String) {
+        val restored = repository.restoreCollectionCache()
+        val known = com.xxxx.emby_tv.ui.detail.DetailPreviewStore.hasMembership(
+            repository.serverUrl,
+            repository.userId,
+            itemId,
+        )
+        if (restored || known) collectionCacheTick++
         val cached = com.xxxx.emby_tv.ui.detail.DetailPreviewStore.bundle(itemId)
         if (cached != null) {
             if (cached.item != null) {

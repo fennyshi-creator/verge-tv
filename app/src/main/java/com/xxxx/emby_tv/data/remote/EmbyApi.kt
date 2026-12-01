@@ -28,9 +28,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import com.xxxx.emby_tv.util.CollectionBoxLocks
+import com.xxxx.emby_tv.util.CollectionCatalog
+import com.xxxx.emby_tv.util.CollectionMemory
+import com.xxxx.emby_tv.util.FileCollectionCatalogStore
+import com.xxxx.emby_tv.util.TitleMembers
+import com.xxxx.emby_tv.util.needsMemberFetch
+import com.xxxx.emby_tv.util.refreshFetches
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.File
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -168,19 +177,76 @@ internal fun boxSetCatalogPath(
     limit: Int = 40,
 ): String {
     return "/Users/$userId/Items?IncludeItemTypes=BoxSet&Recursive=true&StartIndex=$startIndex&Limit=$limit" +
-            "&SortBy=SortName&Fields=ChildCount,PrimaryImageAspectRatio,ImageTags,BackdropImageTags" +
+            "&SortBy=SortName,DateCreated&Fields=ChildCount,PrimaryImageAspectRatio,ImageTags,BackdropImageTags" +
             "&EnableImageTypes=Primary,Backdrop,Thumb&ImageTypeLimit=1" +
             "&X-Emby-Token=$apiKey"
 }
 
-/** Child ids of one box. ParentId alone — an Ids filter returned nothing on this server. */
-internal fun boxSetMemberIdsPath(userId: String, boxId: String, apiKey: String): String {
-    return "/Users/$userId/Items?ParentId=$boxId&Recursive=true&Limit=200&Fields=Id" +
+internal const val BOX_TITLE_MEMBER_PAGE = 200
+
+internal const val BOX_TITLE_MEMBER_PAGES = 8
+
+/**
+ * Direct Movie and Series members of one box.
+ *
+ * [itemId] is not sent. This server returns nothing when Ids is combined with
+ * ParentId, so membership is the caller matching ids from this list. Recursive
+ * untyped children include seasons and episodes, and the first page of those
+ * can hide the series. DateCreated then SortName keeps StartIndex pages from
+ * skipping titles that share a name.
+ */
+internal fun boxSetMembershipPath(
+    userId: String,
+    boxId: String,
+    itemId: String,
+    apiKey: String,
+    startIndex: Int = 0,
+    limit: Int = BOX_TITLE_MEMBER_PAGE,
+): String {
+    require(itemId.isNotBlank())
+    val start = if (startIndex > 0) "&StartIndex=$startIndex" else ""
+    return "/Users/$userId/Items?ParentId=$boxId&IncludeItemTypes=Movie,Series&Recursive=false" +
+            "&Limit=$limit$start&SortBy=DateCreated,SortName&SortOrder=Ascending&Fields=Id" +
             "&X-Emby-Token=$apiKey"
 }
 
-internal fun boxSetMembershipPath(userId: String, boxId: String, itemId: String, apiKey: String): String {
-    return boxSetMemberIdsPath(userId, boxId, apiKey)
+/** Next StartIndex, or null when a short page means every title member was read. */
+internal fun nextTitleMemberStart(
+    start: Int,
+    returned: Int,
+    pageSize: Int = BOX_TITLE_MEMBER_PAGE,
+): Int? {
+    if (pageSize <= 0 || returned < pageSize) return null
+    return start + returned
+}
+
+/** Pages direct title members until a short page, or [BOX_TITLE_MEMBER_PAGES], whichever comes first. */
+internal class TitleMemberPager(
+    private val pageSize: Int = BOX_TITLE_MEMBER_PAGE,
+    private val maxPages: Int = BOX_TITLE_MEMBER_PAGES,
+) {
+    private val ids = linkedSetOf<String>()
+    private var start = 0
+    private var pages = 0
+    private var saw = false
+
+    fun startIndex(): Int = start
+
+    fun wantsPage(): Boolean = pages < maxPages
+
+    /** A finished read, or null when another page is required. */
+    fun accept(memberIds: List<String?>, returned: Int): TitleMembers? {
+        saw = true
+        memberIds.forEach { id -> if (!id.isNullOrBlank()) ids += id }
+        val next = nextTitleMemberStart(start, returned, pageSize)
+        pages++
+        if (next == null) return TitleMembers(ids.toList(), complete = true)
+        if (pages >= maxPages) return TitleMembers(ids.toList(), complete = false)
+        start = next
+        return null
+    }
+
+    fun fail(): TitleMembers? = if (!saw) null else TitleMembers(ids.toList(), complete = false)
 }
 
 /** Ancestors is a raw array on some servers and an `{Items:[]}` page on others. */
@@ -915,7 +981,9 @@ object EmbyApi {
     }
 
     /**
-     * Similar items for one title. Used when /Movies/Recommendations is unavailable.
+     * Collections this title belongs to. Movie and series details share this lookup.
+     * A saved catalog is used before any box is scanned again. A complete member
+     * list that does not contain the title is left alone.
      */
     suspend fun getItemCollections(
         context: Context,
@@ -941,7 +1009,9 @@ object EmbyApi {
             null
         }
 
-        val index = com.xxxx.emby_tv.util.CollectionMemory.index(serverUrl, userId)
+        val index = CollectionMemory.index(serverUrl, userId)
+        val store = collectionStore(context)
+        CollectionCatalog.adoptIfEmpty(index, store, serverUrl, userId)
         val gate = Semaphore(4)
         val direct = linkedMapOf<String, BaseItemDto>()
         fun addBox(box: BaseItemDto?) {
@@ -949,6 +1019,31 @@ object EmbyApi {
             val id = box.id ?: return
             direct.putIfAbsent(id, box)
         }
+        val publishLock = Semaphore(1)
+        suspend fun publish() {
+            val rows = index.rowsFor(itemId, direct.values.toList())
+            if (rows.isEmpty()) return
+            publishLock.withPermit { onPartial(rows) }
+        }
+        suspend fun ensureWorks(boxId: String) {
+            if (index.works(boxId) != null) return
+            val shown = loadOrNull(boxSetItemsPath(userId, boxId, apiKey)) ?: return
+            index.rememberWorks(boxId, shown)
+        }
+
+        val cachedHits = index.memberBoxes(itemId, emptyList())
+        if (cachedHits.isNotEmpty()) {
+            coroutineScope {
+                cachedHits.map { box ->
+                    async {
+                        val id = box.id ?: return@async
+                        gate.withPermit { ensureWorks(id) }
+                    }
+                }.awaitAll()
+            }
+            publish()
+        }
+
         coroutineScope {
             val ancestors = async { loadOrNull(ancestorsPath(userId, itemId, apiKey)) }
             val itemAncestors = async { loadOrNull(itemAncestorsPath(itemId, userId, apiKey)) }
@@ -969,44 +1064,44 @@ object EmbyApi {
             }.awaitAll()
         }
 
-        suspend fun ensureWorks(boxId: String, force: Boolean) {
-            if (!force && index.works(boxId) != null) return
-            val shown = loadOrNull(boxSetItemsPath(userId, boxId, apiKey)) ?: return
-            index.rememberWorks(boxId, shown)
-        }
-        direct.keys.forEach { ensureWorks(it, force = false) }
-        val early = index.rowsFor(itemId, direct.values.toList())
-        if (early.isNotEmpty()) onPartial(early)
+        direct.keys.forEach { ensureWorks(it) }
+        if (direct.isNotEmpty()) publish()
 
-        val catalog = index.catalog() ?: run {
-            val all = mutableListOf<BaseItemDto>()
-            var start = 0
-            var pages = 0
-            var complete = false
-            while (pages < 3) {
-                val page = loadOrNull(boxSetCatalogPath(userId, apiKey, startIndex = start, limit = 40))
-                    ?: break
-                all += page
-                pages++
-                start += page.size
-                if (page.size < 40) {
-                    complete = true
-                    break
+        if (index.catalog() == null) {
+            CollectionCatalog.withCatalog(serverUrl, userId) {
+                if (index.catalog() == null) {
+                    val loaded = loadBoxCatalog(context, serverUrl, apiKey, deviceId, userId)
+                    if (loaded != null) {
+                        CollectionCatalog.commit(index, store, serverUrl, userId) {
+                            index.rememberCatalog(loaded)
+                        }
+                    }
                 }
             }
-            if (complete || (pages == 3 && all.isNotEmpty())) index.rememberCatalog(all)
-            all
         }
-        val toScan = index.boxesToConfirm(catalog, itemId)
+        val toScan = index.boxesToConfirm(index.catalog().orEmpty(), itemId)
         coroutineScope {
             toScan.map { box ->
                 async {
                     val id = box.id ?: return@async
                     gate.withPermit {
-                        val cached = index.children(id)
-                        if (cached != null && itemId in cached) return@withPermit
-                        val members = loadOrNull(boxSetMemberIdsPath(userId, id, apiKey)) ?: return@withPermit
-                        index.rememberChildren(id, members.mapNotNull { it.id })
+                        val loaded = CollectionBoxLocks.lock(serverUrl, userId, id).withLock {
+                            val ids = index.children(id)
+                            if (!needsMemberFetch(ids, index.childrenComplete(id), itemId)) {
+                                null
+                            } else {
+                                loadTitleMembers(context, serverUrl, apiKey, deviceId, userId, id, itemId)
+                            }
+                        }
+                        if (loaded != null) {
+                            CollectionCatalog.commit(index, store, serverUrl, userId) {
+                                index.rememberChildren(id, loaded.ids, loaded.complete)
+                            }
+                        }
+                        if (itemId in index.children(id).orEmpty()) {
+                            ensureWorks(id)
+                            publish()
+                        }
                     }
                 }
             }.awaitAll()
@@ -1016,13 +1111,161 @@ object EmbyApi {
             members.map { box ->
                 async {
                     val id = box.id ?: return@async
-                    gate.withPermit { ensureWorks(id, force = false) }
+                    gate.withPermit { ensureWorks(id) }
                 }
             }.awaitAll()
         }
         val ready = index.rowsFor(itemId, direct.values.toList())
         onPartial(ready)
         ready
+    }
+
+    /**
+     * Reads the saved box catalog into memory. Does not talk to the server.
+     * Returns true when this process had no catalog and a saved one was loaded.
+     */
+    fun restoreCollectionCache(context: Context, serverUrl: String, userId: String): Boolean {
+        return CollectionCatalog.adoptIfEmpty(
+            CollectionMemory.index(serverUrl, userId),
+            collectionStore(context),
+            serverUrl,
+            userId,
+        )
+    }
+
+    /**
+     * Refreshes the box catalog and each box's direct Movie/Series ids.
+     * Safe to run beside home content: it does not publish home rows.
+     */
+    suspend fun warmCollectionCatalog(
+        context: Context,
+        serverUrl: String,
+        apiKey: String,
+        deviceId: String,
+        userId: String,
+    ) {
+        try {
+            withContext(Dispatchers.IO) {
+                val index = CollectionMemory.index(serverUrl, userId)
+                val store = collectionStore(context)
+                CollectionCatalog.warmOnce(serverUrl, userId) {
+                    CollectionCatalog.warm(
+                        index,
+                        store,
+                        serverUrl,
+                        userId,
+                        loadCatalog = {
+                            val had = index.catalog() != null
+                            CollectionCatalog.withCatalog(serverUrl, userId) {
+                                if (!had && index.catalog() != null) {
+                                    null
+                                } else {
+                                    val loaded = loadBoxCatalog(context, serverUrl, apiKey, deviceId, userId)
+                                    if (loaded != null) {
+                                        CollectionCatalog.commit(index, store, serverUrl, userId) {
+                                            index.rememberCatalog(loaded)
+                                        }
+                                    }
+                                    null
+                                }
+                            }
+                        },
+                        loadMembers = { boxId ->
+                            val wasComplete = index.childrenComplete(boxId)
+                            CollectionBoxLocks.lock(serverUrl, userId, boxId).withLock {
+                                if (!refreshFetches(wasComplete, index.childrenComplete(boxId))) {
+                                    null
+                                } else {
+                                    loadTitleMembers(
+                                        context,
+                                        serverUrl,
+                                        apiKey,
+                                        deviceId,
+                                        userId,
+                                        boxId,
+                                        boxId,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            ErrorHandler.logError("EmbyApi", "collection catalog warm failed", e)
+        }
+    }
+
+    private fun collectionStore(context: Context): FileCollectionCatalogStore {
+        return FileCollectionCatalogStore(File(context.filesDir, "collection-catalog"))
+    }
+
+    private suspend fun loadBoxCatalog(
+        context: Context,
+        serverUrl: String,
+        apiKey: String,
+        deviceId: String,
+        userId: String,
+    ): List<BaseItemDto>? {
+        val all = mutableListOf<BaseItemDto>()
+        var start = 0
+        var pages = 0
+        var complete = false
+        while (pages < 3) {
+            val page = try {
+                httpAsItemListFlexible(
+                    context,
+                    serverUrl,
+                    apiKey,
+                    deviceId,
+                    boxSetCatalogPath(userId, apiKey, startIndex = start, limit = 40),
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return null
+            }
+            all += page
+            pages++
+            start += page.size
+            if (page.size < 40) {
+                complete = true
+                break
+            }
+        }
+        return if (complete || (pages == 3 && all.isNotEmpty())) all else null
+    }
+
+    private suspend fun loadTitleMembers(
+        context: Context,
+        serverUrl: String,
+        apiKey: String,
+        deviceId: String,
+        userId: String,
+        boxId: String,
+        itemId: String,
+    ): TitleMembers? {
+        val pager = TitleMemberPager()
+        while (pager.wantsPage()) {
+            val page = try {
+                httpAsItemListFlexible(
+                    context,
+                    serverUrl,
+                    apiKey,
+                    deviceId,
+                    boxSetMembershipPath(userId, boxId, itemId, apiKey, startIndex = pager.startIndex()),
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return pager.fail()
+            }
+            val done = pager.accept(page.map { it.id }, page.size) ?: continue
+            return done
+        }
+        return pager.fail()
     }
 
     suspend fun getBoxSetChildren(

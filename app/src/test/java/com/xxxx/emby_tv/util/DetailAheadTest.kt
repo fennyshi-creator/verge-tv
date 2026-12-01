@@ -69,9 +69,11 @@ class DetailAheadTest {
         assertNull(slots[1].works)
 
         val index = CollectionIndex()
-        index.rememberChildren("box", listOf("other"))
+        index.rememberChildren("box", listOf("other"), complete = true)
+        assertTrue(index.boxesToConfirm(listOf(box), "self").isEmpty())
+        index.rememberChildren("box", listOf("other"), complete = false)
         assertEquals(listOf("box"), index.boxesToConfirm(listOf(box), "self").map { it.id })
-        index.rememberChildren("box", listOf("self", "other"))
+        index.rememberChildren("box", listOf("self", "other"), complete = true)
         assertTrue(index.boxesToConfirm(listOf(box), "self").isEmpty())
     }
 }
