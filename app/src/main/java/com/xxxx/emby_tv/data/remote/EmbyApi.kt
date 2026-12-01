@@ -1143,6 +1143,7 @@ object EmbyApi {
         apiKey: String,
         deviceId: String,
         userId: String,
+        force: Boolean = false,
     ) {
         try {
             withContext(Dispatchers.IO) {
@@ -1155,26 +1156,16 @@ object EmbyApi {
                         serverUrl,
                         userId,
                         loadCatalog = {
-                            val had = index.catalog() != null
                             CollectionCatalog.withCatalog(serverUrl, userId) {
-                                if (!had && index.catalog() != null) {
-                                    null
-                                } else {
-                                    val loaded = loadBoxCatalog(context, serverUrl, apiKey, deviceId, userId)
-                                    if (loaded != null) {
-                                        CollectionCatalog.commit(index, store, serverUrl, userId) {
-                                            index.rememberCatalog(loaded)
-                                        }
-                                    }
-                                    null
-                                }
+                                loadBoxCatalog(context, serverUrl, apiKey, deviceId, userId)
                             }
                         },
                         loadMembers = { boxId ->
                             val wasComplete = index.childrenComplete(boxId)
                             CollectionBoxLocks.lock(serverUrl, userId, boxId).withLock {
                                 if (!refreshFetches(wasComplete, index.childrenComplete(boxId))) {
-                                    null
+                                    val ids = index.children(boxId)
+                                    if (ids == null) null else TitleMembers(ids, complete = true)
                                 } else {
                                     loadTitleMembers(
                                         context,
@@ -1188,6 +1179,8 @@ object EmbyApi {
                                 }
                             }
                         },
+                        nowMs = System.currentTimeMillis(),
+                        force = force,
                     )
                 }
             }

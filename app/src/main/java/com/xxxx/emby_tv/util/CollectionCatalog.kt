@@ -74,14 +74,15 @@ object CollectionBoxLocks {
 
 /**
  * Restores the on-device catalog, then refreshes it without being part of the
- * home content the screen waits for. Callers load pages; this object decides
- * when a saved list is already enough.
+ * home content the screen waits for. A saved catalog younger than
+ * [CollectionRefresh.INTERVAL_MS] is used as-is. A refresh writes the file once,
+ * after every box has been read.
  */
 object CollectionCatalog {
     private val persistLock = Mutex()
     private val catalogLocks = ConcurrentHashMap<String, Mutex>()
     private val warmLocks = ConcurrentHashMap<String, Mutex>()
-    private const val PARALLEL = 4
+    internal const val MEMBER_PARALLEL = 2
 
     /** Overlapping home opens share one refresh. The later one waits, then does not scan again. */
     suspend fun warmOnce(server: String, user: String, block: suspend () -> Unit) {
@@ -142,9 +143,10 @@ object CollectionCatalog {
     }
 
     /**
-     * Puts a saved catalog into [index] before any network call, then replaces
-     * it when [loadCatalog] and [loadMembers] return. A null page leaves the
-     * saved list in place.
+     * Puts a saved catalog into [index] before any network call. When the saved
+     * refresh is still inside [CollectionRefresh.INTERVAL_MS], returns without
+     * calling [loadCatalog] or [loadMembers]. A failed page leaves the previous
+     * catalog and timestamp untouched. Success is written once.
      */
     suspend fun warm(
         index: CollectionIndex,
@@ -154,30 +156,37 @@ object CollectionCatalog {
         loadCatalog: suspend () -> List<BaseItemDto>?,
         loadMembers: suspend (boxId: String) -> TitleMembers?,
         onVisible: suspend () -> Unit = {},
+        nowMs: Long = System.currentTimeMillis(),
+        force: Boolean = false,
     ) {
         adoptIfEmpty(index, store, server, user)
         onVisible()
-        val loaded = loadCatalog()
-        if (loaded != null) {
-            commit(index, store, server, user) { index.rememberCatalog(loaded) }
-        }
-        val boxes = index.catalog().orEmpty()
-        if (boxes.isEmpty()) return
-        coroutineScope {
-            val gate = Semaphore(PARALLEL)
-            boxes.map { box ->
-                async {
-                    val id = box.id ?: return@async
-                    gate.withPermit {
-                        val members = loadMembers(id) ?: return@withPermit
-                        commit(index, store, server, user) {
-                            index.rememberChildren(id, members.ids, members.complete)
-                        }
-                        onVisible()
+        if (!CollectionRefresh.due(index.refreshedAt(), nowMs, force)) return
+        val loaded = loadCatalog() ?: return
+        val boxes = loaded.filter { EmbyPresentation.isBoxSet(it) && !it.id.isNullOrBlank() }
+        val ready = if (boxes.isEmpty()) {
+            emptyList()
+        } else {
+            val fetched = coroutineScope {
+                val gate = Semaphore(MEMBER_PARALLEL)
+                boxes.map { box ->
+                    async {
+                        val id = box.id ?: return@async null
+                        gate.withPermit { id to loadMembers(id) }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
+            if (fetched.any { it == null || it.second == null }) return
+            fetched.map { it!!.first to it.second!! }
         }
+        commit(index, store, server, user) {
+            index.rememberCatalog(loaded)
+            for ((id, members) in ready) {
+                index.rememberChildren(id, members.ids, members.complete)
+            }
+            index.rememberRefreshedAt(nowMs)
+        }
+        onVisible()
     }
 
     internal fun encode(snapshot: CollectionSnapshot): String {
@@ -196,6 +205,7 @@ object CollectionCatalog {
         }
         val root = JsonObject()
         root.add("boxes", boxes)
+        snapshot.refreshedAtMs?.let { root.addProperty("refreshedAt", it) }
         return root.toString()
     }
 
@@ -219,7 +229,8 @@ object CollectionCatalog {
                 }
                 StoredBox(id, name, memberIds, complete && memberIds != null)
             }
-            CollectionSnapshot(boxes)
+            val refreshedAt = root.get("refreshedAt")?.takeUnless { it.isJsonNull }?.asLong
+            CollectionSnapshot(boxes, refreshedAt)
         }.getOrNull()
     }
 }

@@ -109,23 +109,224 @@ class CollectionCacheTest {
     @Test
     fun aFailedRefreshDoesNotDropATrustedMiss() = runBlocking {
         val index = CollectionIndex()
+        val store = MemoryCollectionCatalogStore()
+        val savedAt = 1_000L
         index.rememberCatalog(listOf(box))
         index.rememberChildren("box", listOf("other"), complete = true)
+        index.rememberRefreshedAt(savedAt)
+        CollectionCatalog.save(index, store, "s", "u")
         var calls = 0
         CollectionCatalog.warm(
             index,
-            MemoryCollectionCatalogStore(),
+            store,
             "s",
             "u",
-            loadCatalog = { listOf(box) },
+            loadCatalog = { listOf(BaseItemDto(id = "replacement", name = "新合集", type = "BoxSet")) },
             loadMembers = {
                 calls++
                 null
             },
+            nowMs = savedAt + CollectionRefresh.INTERVAL_MS,
         )
         assertEquals(1, calls)
+        assertEquals(listOf("box"), index.catalog()?.map { it.id })
         assertEquals(listOf("other"), index.children("box"))
+        assertEquals(savedAt, index.refreshedAt())
         assertTrue(index.boxesToConfirm(listOf(box), "series").isEmpty())
+        val restored = CollectionIndex()
+        assertTrue(CollectionCatalog.adoptIfEmpty(restored, store, "s", "u"))
+        assertEquals(savedAt, restored.refreshedAt())
+        assertEquals(listOf("other"), restored.children("box"))
+
+        var membersAfterCatalogMiss = 0
+        CollectionCatalog.warm(
+            index,
+            store,
+            "s",
+            "u",
+            loadCatalog = { null },
+            loadMembers = {
+                membersAfterCatalogMiss++
+                null
+            },
+            nowMs = savedAt + CollectionRefresh.INTERVAL_MS,
+        )
+        assertEquals(0, membersAfterCatalogMiss)
+        assertEquals(savedAt, index.refreshedAt())
+        assertEquals(listOf("other"), index.children("box"))
+    }
+
+    @Test
+    fun freshCatalogSkipsNetworkAndAStaleOrMissingOneRefreshes() = runBlocking {
+        val now = 10_000_000L
+        assertEquals(5L * 24 * 60 * 60 * 1000, CollectionRefresh.INTERVAL_MS)
+        assertEquals(2, CollectionCatalog.MEMBER_PARALLEL)
+        assertFalse(CollectionRefresh.scans(CollectionRefresh.Visit.First, now - 1_000, now))
+        assertFalse(
+            CollectionRefresh.scans(
+                CollectionRefresh.Visit.First,
+                now - CollectionRefresh.INTERVAL_MS + 1,
+                now,
+            ),
+        )
+        assertTrue(CollectionRefresh.scans(CollectionRefresh.Visit.First, null, now))
+        assertTrue(
+            CollectionRefresh.scans(
+                CollectionRefresh.Visit.First,
+                now - CollectionRefresh.INTERVAL_MS,
+                now,
+            ),
+        )
+
+        val store = MemoryCollectionCatalogStore()
+        val saved = CollectionIndex()
+        saved.rememberCatalog(listOf(box))
+        saved.rememberChildren("box", listOf("series"), complete = true)
+        saved.rememberRefreshedAt(now - 1_000)
+        CollectionCatalog.save(saved, store, "http://emby", "u")
+
+        val fresh = CollectionIndex()
+        var network = 0
+        CollectionCatalog.warm(
+            fresh,
+            store,
+            "http://emby",
+            "u",
+            loadCatalog = { network++; listOf(box) },
+            loadMembers = { network++; TitleMembers(listOf("series"), complete = true) },
+            nowMs = now,
+        )
+        assertEquals(0, network)
+        assertEquals(listOf("series"), fresh.children("box"))
+        assertEquals(now - 1_000, fresh.refreshedAt())
+
+        val missing = CollectionIndex()
+        CollectionCatalog.warm(
+            missing,
+            MemoryCollectionCatalogStore(),
+            "http://emby",
+            "u",
+            loadCatalog = { network++; listOf(box) },
+            loadMembers = { network++; TitleMembers(listOf("series"), complete = true) },
+            nowMs = now,
+        )
+        assertEquals(2, network)
+        assertEquals(now, missing.refreshedAt())
+
+        val stale = CollectionIndex()
+        stale.rememberCatalog(listOf(box))
+        stale.rememberChildren("box", listOf("old"), complete = true)
+        stale.rememberRefreshedAt(now - CollectionRefresh.INTERVAL_MS)
+        network = 0
+        CollectionCatalog.warm(
+            stale,
+            MemoryCollectionCatalogStore(),
+            "http://emby",
+            "u",
+            loadCatalog = { network++; listOf(box) },
+            loadMembers = { network++; TitleMembers(listOf("series"), complete = true) },
+            nowMs = now,
+        )
+        assertEquals(2, network)
+        assertEquals(listOf("series"), stale.children("box"))
+        assertEquals(now, stale.refreshedAt())
+    }
+
+    @Test
+    fun returnToHomeAndASecondLoadDoNotScanAFreshCatalog() = runBlocking {
+        val now = 20_000_000L
+        assertFalse(CollectionRefresh.scans(CollectionRefresh.Visit.Return, null, now))
+        assertFalse(
+            CollectionRefresh.scans(
+                CollectionRefresh.Visit.Return,
+                now - CollectionRefresh.INTERVAL_MS - 1,
+                now,
+            ),
+        )
+        assertTrue(CollectionRefresh.scans(CollectionRefresh.Visit.User, now, now))
+
+        val index = CollectionIndex()
+        val store = MemoryCollectionCatalogStore()
+        var network = 0
+        CollectionCatalog.warm(
+            index,
+            store,
+            "s",
+            "u",
+            loadCatalog = { network++; listOf(box) },
+            loadMembers = { network++; TitleMembers(listOf("series"), complete = true) },
+            nowMs = now,
+        )
+        assertEquals(2, network)
+        CollectionCatalog.warm(
+            index,
+            store,
+            "s",
+            "u",
+            loadCatalog = { network++; listOf(box) },
+            loadMembers = { network++; TitleMembers(listOf("series"), complete = true) },
+            nowMs = now + 1_000,
+        )
+        assertEquals(2, network)
+
+        var forced = 0
+        CollectionCatalog.warm(
+            index,
+            store,
+            "s",
+            "u",
+            loadCatalog = { forced++; listOf(box) },
+            loadMembers = { forced++; TitleMembers(listOf("series"), complete = true) },
+            nowMs = now + 2_000,
+            force = true,
+        )
+        assertEquals(2, forced)
+
+        val home = projectFile("app/src/main/java/com/xxxx/emby_tv/ui/viewmodel/HomeViewModel.kt").readText()
+        val loadData = home.substringAfter("fun loadData()").substringBefore("fun refresh()")
+        assertTrue(loadData.contains("Visit.Return"))
+        assertFalse(loadData.contains("warmCollection"))
+        val main = projectFile("app/src/main/java/com/xxxx/emby_tv/MainActivity.kt").readText()
+        assertTrue(main.contains("homeViewModel.loadData()"))
+    }
+
+    @Test
+    fun lastSuccessfulRefreshIsRestoredAndWrittenOnce() = runBlocking {
+        val now = 3_000L
+        val second = BaseItemDto(id = "other", name = "另一", type = "BoxSet")
+        val third = BaseItemDto(id = "third", name = "第三", type = "BoxSet")
+        var writes = 0
+        val store = object : CollectionCatalogStore {
+            private val memory = MemoryCollectionCatalogStore()
+            override fun read(server: String, user: String) = memory.read(server, user)
+            override fun write(server: String, user: String, body: String) {
+                writes++
+                memory.write(server, user, body)
+            }
+        }
+        val index = CollectionIndex()
+        CollectionCatalog.warm(
+            index,
+            store,
+            "http://emby",
+            "user",
+            loadCatalog = { listOf(box, second, third) },
+            loadMembers = { id -> TitleMembers(listOf("m-$id"), complete = true) },
+            nowMs = now,
+        )
+        assertEquals(1, writes)
+        assertEquals(now, index.refreshedAt())
+
+        val dir = File(System.getProperty("java.io.tmpdir"), "verge-refresh-" + System.nanoTime())
+        val files = FileCollectionCatalogStore(dir)
+        CollectionCatalog.save(index, files, "http://emby", "user")
+        val fresh = CollectionIndex()
+        assertTrue(CollectionCatalog.adoptIfEmpty(fresh, files, "http://emby", "user"))
+        assertEquals(now, fresh.refreshedAt())
+        assertEquals(listOf("m-box"), fresh.children("box"))
+        assertTrue(fresh.boxesToConfirm(fresh.catalog().orEmpty(), "brand-new").isEmpty())
+        dir.deleteRecursively()
+        assertEquals(now, fresh.refreshedAt())
     }
 
     @Test

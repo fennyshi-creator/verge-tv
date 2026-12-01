@@ -639,7 +639,7 @@ class EmbyRepository private constructor(private val context: Context) {
     }
 
     /** Background refresh of box membership. Home content does not wait on this. */
-    suspend fun warmCollectionCatalog() {
+    suspend fun warmCollectionCatalog(force: Boolean = false) {
         if (!isLoggedIn) return
         EmbyApi.warmCollectionCatalog(
             context,
@@ -647,6 +647,7 @@ class EmbyRepository private constructor(private val context: Context) {
             session.apiKey!!,
             session.deviceId,
             session.userId!!,
+            force,
         )
     }
 

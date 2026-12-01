@@ -11,10 +11,18 @@ import com.xxxx.emby_tv.data.model.BaseItemDto
 class CollectionIndex {
     private val lock = Any()
     private var catalog: List<BaseItemDto>? = null
+    private var refreshedAtMs: Long? = null
     private val childIds = linkedMapOf<String, ChildList>()
     private val works = linkedMapOf<String, List<BaseItemDto>>()
 
     fun catalog(): List<BaseItemDto>? = synchronized(lock) { catalog }
+
+    /** Millis of the last refresh that finished every box. Null means never. */
+    fun refreshedAt(): Long? = synchronized(lock) { refreshedAtMs }
+
+    fun rememberRefreshedAt(ms: Long) {
+        synchronized(lock) { refreshedAtMs = ms }
+    }
 
     fun rememberCatalog(boxes: List<BaseItemDto>) {
         synchronized(lock) {
@@ -96,6 +104,7 @@ class CollectionIndex {
                         complete = child?.complete == true,
                     )
                 },
+                refreshedAtMs = refreshedAtMs,
             )
         }
     }
@@ -118,6 +127,7 @@ class CollectionIndex {
         catalog = snapshot.boxes
             .filter { it.id.isNotBlank() }
             .map { BaseItemDto(id = it.id, name = it.name, type = "BoxSet") }
+        refreshedAtMs = snapshot.refreshedAtMs
         childIds.clear()
         for (box in snapshot.boxes) {
             if (box.id.isBlank()) continue
@@ -158,7 +168,36 @@ data class StoredBox(
     val complete: Boolean,
 )
 
-data class CollectionSnapshot(val boxes: List<StoredBox>)
+data class CollectionSnapshot(
+    val boxes: List<StoredBox>,
+    val refreshedAtMs: Long? = null,
+)
+
+/**
+ * When the saved BoxSet catalog may hit the network.
+ * Returning to home never scans. A first open scans only when nothing is saved
+ * or the last successful refresh is at least [INTERVAL_MS] old. An explicit
+ * user refresh always scans once.
+ */
+object CollectionRefresh {
+    const val INTERVAL_MS: Long = 5L * 24 * 60 * 60 * 1000
+
+    enum class Visit { First, Return, User }
+
+    fun scans(visit: Visit, refreshedAtMs: Long?, nowMs: Long): Boolean {
+        return when (visit) {
+            Visit.Return -> false
+            Visit.User -> true
+            Visit.First -> due(refreshedAtMs, nowMs, force = false)
+        }
+    }
+
+    fun due(refreshedAtMs: Long?, nowMs: Long, force: Boolean): Boolean {
+        if (force) return true
+        val at = refreshedAtMs ?: return true
+        return nowMs - at >= INTERVAL_MS
+    }
+}
 
 /**
  * Unknown lists are fetched. A complete list is not, even when [itemId] is absent.

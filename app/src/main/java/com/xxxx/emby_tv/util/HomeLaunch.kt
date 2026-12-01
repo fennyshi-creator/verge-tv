@@ -5,8 +5,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * Home rows and the box-set catalog scan start together.
+ * Home rows and an optional box-set catalog scan start together.
  * The screen publishes resume and latest on their own; it does not wait for the scan.
+ * A null scan means this visit does no collection work.
  */
 object HomeLaunch {
     fun contentWaitsForCatalog(): Boolean = false
@@ -14,9 +15,10 @@ object HomeLaunch {
     fun start(
         scope: CoroutineScope,
         loadContent: suspend () -> Unit,
-        warmCollections: suspend () -> Unit,
+        warmCollections: (suspend () -> Unit)? = null,
     ) {
         scope.launch { loadContent() }
+        if (warmCollections == null) return
         scope.launch {
             try {
                 warmCollections()
