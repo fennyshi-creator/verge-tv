@@ -72,6 +72,9 @@
 #include "fs_iec_clock.h"
 #include "ijksdl/android/verge_vendor.h"
 #include "ijksdl/android/ijksdl_aout_android_audiotrack.h"
+#if defined(__ANDROID__)
+#include "ijksdl/android/ijksdl_vout_android_vulkan.h"
+#endif
 #include <pthread.h>
 #include <libavcodec/avcodec.h>
 #include <libavcodec/defs.h>
@@ -1238,6 +1241,25 @@ static int ff_apply_subtitle_stream_change(FFPlayer *ffp)
     return r;
 }
 
+#if defined(__ANDROID__)
+/* Drop a Vulkan subtitle texture before the device is destroyed, then draw
+ * the same frame with OpenGL. One attempt; a second failure is not retried. */
+static void fs_android_apply_vout_fallback(FFPlayer *ffp, Frame *vp, SDL_TextureOverlay **sub_overlay)
+{
+    if (!ffp || !ffp->vout || !vp || !sub_overlay)
+        return;
+    if (!SDL_VoutAndroid_FallbackPending(ffp->vout))
+        return;
+    SDL_TextureOverlay_Release(sub_overlay);
+    if (!SDL_VoutAndroid_TakePendingFallback(ffp->vout))
+        return;
+    if (ffp->is && ffp->is->ffSub && ffp->subtitle_mix &&
+        ff_sub_get_current_stream(ffp->is->ffSub, NULL) >= 0) {
+        ff_sub_get_texture(ffp->is->ffSub, vp->pts, ffp->gpu, sub_overlay);
+    }
+}
+#endif
+
 static void video_image_display2(FFPlayer *ffp)
 {
     VideoState *is = ffp->is;
@@ -1270,7 +1292,16 @@ static void video_image_display2(FFPlayer *ffp)
                 SDL_Delay(20);
             }
         }
+#if defined(__ANDROID__)
+        fs_android_apply_vout_fallback(ffp, vp, &sub_overlay);
+#endif
         SDL_VoutDisplayYUVOverlay(ffp->vout, vp, sub_overlay);
+#if defined(__ANDROID__)
+        if (SDL_VoutAndroid_FallbackPending(ffp->vout)) {
+            fs_android_apply_vout_fallback(ffp, vp, &sub_overlay);
+            SDL_VoutDisplayYUVOverlay(ffp->vout, vp, sub_overlay);
+        }
+#endif
         SDL_TextureOverlay_Release(&sub_overlay);
         __atomic_add_fetch(&ffp->stat.displayed_frame_count, 1, __ATOMIC_RELAXED);
 

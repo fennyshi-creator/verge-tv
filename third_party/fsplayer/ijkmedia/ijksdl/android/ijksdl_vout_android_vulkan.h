@@ -41,8 +41,27 @@
 
 SDL_Vout *SDL_VoutAndroid_CreateForVulkan(void);
 
-/* Dune / RTD1619 only. Does not create a Vulkan instance. */
+/*
+ * OpenGL ES 3. The Dune/Realtek allowlist uses this directly. A Vulkan
+ * failure uses it too. Neither call changes the allowlist.
+ */
 SDL_Vout *SDL_VoutAndroid_CreateForOpenGLES3(void);
+
+/*
+ * player_gpu points at FFPlayer.gpu. A Vulkan failure can replace that shell
+ * with the OpenGL one. This does not mark the device as Dune or Realtek.
+ */
+void SDL_VoutAndroid_BindPlayerGPU(SDL_Vout *vout, SDL_GPU **player_gpu);
+
+/* 1 when a sized window, swapchain, or present failure is waiting to switch. */
+int SDL_VoutAndroid_FallbackPending(SDL_Vout *vout);
+
+/*
+ * Switch this vout to the existing OpenGL renderer. Call only when no
+ * subtitle texture still references the Vulkan device. Returns 1 if this
+ * call installed OpenGL.
+ */
+int SDL_VoutAndroid_TakePendingFallback(SDL_Vout *vout);
 
 /* 由上层 (ijkmp_android_set_surface) 调用，把 Java Surface 传给渲染器。 */
 void SDL_VoutAndroid_SetAndroidSurface(JNIEnv *env, SDL_Vout *vout, jobject android_surface);

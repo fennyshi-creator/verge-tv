@@ -24,6 +24,7 @@
 #include "fs_vulkan_renderer.h"
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -55,6 +56,9 @@
 
 #include "ijksdl/ijksdl_gpu.h"
 #include "fs_vulkan_internal.h"
+#include "ijksdl/android/verge_vulkan_fallback.h"
+
+extern void fs_passthrough_log_line(const char *line);
 
 /*
  * VK_ANDROID_external_memory_android_hardware_buffer 相关入口在 Vulkan 1.1 才
@@ -147,6 +151,8 @@ struct FSVulkanRenderer {
     ANativeWindow *window;
     int surface_ready;
     int swapchain_dirty;    /* 需要（下一帧安全点）重建 surface/swapchain，例如 surface 尺寸变了或 acquire/present 返回 OUT_OF_DATE/SUBOPTIMAL */
+    int output_failed;      /* fatal present or repeated swapchain rebuild; not OUT_OF_DATE */
+    int rebuild_failures;
 
     /* ---- MediaCodec 零拷贝通路（VK_ANDROID_external_memory_android_hardware_buffer）---- */
     int instance_11;                        /* instance 是否为 Vulkan 1.1 */
@@ -2487,6 +2493,17 @@ int fs_vulkan_renderer_take_snapshot(FSVulkanRenderer *r, int type,
     return 0;
 }
 
+static void mark_output_failed(FSVulkanRenderer *r, const char *where, int result)
+{
+    char line[160];
+    if (!r || r->output_failed)
+        return;
+    r->output_failed = 1;
+    snprintf(line, sizeof(line), "video-output vulkan %s failed result=%d",
+             where ? where : "present", result);
+    fs_passthrough_log_line(line);
+}
+
 static int draw_and_present(FSVulkanRenderer *r, VkPipeline pipeline,
                             VkPipelineLayout layout, VkDescriptorSet desc_set,
                             VkImage pre_image)
@@ -2509,6 +2526,8 @@ static int draw_and_present(FSVulkanRenderer *r, VkPipeline pipeline,
          */
         r->swapchain_dirty = 1;
     } else if (res != VK_SUCCESS) {
+        if (verge_vulkan_result_is_fatal((int)res))
+            mark_output_failed(r, "acquire", (int)res);
         return -1;
     }
 
@@ -2654,15 +2673,19 @@ static int draw_and_present(FSVulkanRenderer *r, VkPipeline pipeline,
         .pImageIndices = &image_index,
     };
     VkResult preset = vkQueuePresentKHR(r->present_queue, &pi);
+    int present_failed = 0;
     if (preset == VK_ERROR_OUT_OF_DATE_KHR || preset == VK_SUBOPTIMAL_KHR) {
         /* 显示引擎要求重建交换链：下一帧安全点重建 */
         r->swapchain_dirty = 1;
+    } else if (verge_vulkan_result_is_fatal((int)preset)) {
+        mark_output_failed(r, "present", (int)preset);
+        present_failed = 1;
     }
 
     if (r->snap_recorded)
         finish_snapshot_readback(r);
 
-    return 0;
+    return present_failed ? -1 : 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3043,9 +3066,12 @@ static int fs_vulkan_renderer_sync_surface(FSVulkanRenderer *r)
         return 0;
     if (rebuild_swapchain(r) == 0) {
         r->swapchain_dirty = 0;
+        r->rebuild_failures = 0;
         return 0;
     }
     ALOGW("FSVulkanRenderer: swapchain rebuild failed, retry next frame\n");
+    if (++r->rebuild_failures >= VERGE_VULKAN_REBUILD_LIMIT)
+        mark_output_failed(r, "swapchain-rebuild", -3);
     return -1;
 }
 
@@ -3224,6 +3250,55 @@ void fs_vulkan_renderer_set_rotate_degrees(FSVulkanRenderer *r, float x, float y
     r->x_rotate_degrees = x;
     r->y_rotate_degrees = y;
     r->z_rotate_degrees = z;   /* 下一帧 compute_video_transform 生效 */
+}
+
+void fs_vulkan_renderer_get_rotate_degrees(FSVulkanRenderer *r, float *x, float *y, float *z)
+{
+    if (x) *x = r ? r->x_rotate_degrees : 0.0f;
+    if (y) *y = r ? r->y_rotate_degrees : 0.0f;
+    if (z) *z = r ? r->z_rotate_degrees : 0.0f;
+}
+
+void fs_vulkan_renderer_get_color_adjust(FSVulkanRenderer *r, float *brightness,
+                                         float *saturation, float *contrast)
+{
+    if (brightness) *brightness = r ? r->color_brightness : 1.0f;
+    if (saturation) *saturation = r ? r->color_saturation : 1.0f;
+    if (contrast) *contrast = r ? r->color_contrast : 1.0f;
+}
+
+void fs_vulkan_renderer_get_background_color(FSVulkanRenderer *r, int *red, int *green, int *blue)
+{
+    float channels[3] = {0, 0, 0};
+    int *out[3] = {red, green, blue};
+    int i;
+    if (r) {
+        channels[0] = r->bg_color[0];
+        channels[1] = r->bg_color[1];
+        channels[2] = r->bg_color[2];
+    }
+    for (i = 0; i < 3; i++) {
+        int value = (int)(channels[i] * 255.0f + 0.5f);
+        if (value < 0) value = 0;
+        if (value > 255) value = 255;
+        if (out[i]) *out[i] = value;
+    }
+}
+
+void fs_vulkan_renderer_get_background_blur(FSVulkanRenderer *r, int *iterations, float *sigma)
+{
+    if (iterations) *iterations = r ? r->bg_iterations : 3;
+    if (sigma) *sigma = r ? r->bg_sigma : 30.0f;
+}
+
+int fs_vulkan_renderer_get_allow_hdr_display(FSVulkanRenderer *r)
+{
+    return r ? r->allow_hdr_display : 1;
+}
+
+int fs_vulkan_renderer_output_failed(FSVulkanRenderer *r)
+{
+    return r && r->output_failed ? 1 : 0;
 }
 
 void fs_vulkan_renderer_set_scaling_mode(FSVulkanRenderer *r, int mode)
