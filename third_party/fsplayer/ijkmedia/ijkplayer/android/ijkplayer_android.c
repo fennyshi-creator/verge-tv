@@ -45,11 +45,21 @@ IjkMediaPlayer *ijkmp_android_create(int(*msg_loop)(void*))
         char detail[512];
         char line[640];
         int gles = verge_vendor_wants_gles_device(detail, sizeof(detail));
-        snprintf(line, sizeof(line), "video-output props %s gles=%d", detail, gles);
+        int old_platform = verge_vulkan_platform_is_old_device();
+        snprintf(line, sizeof(line), "video-output props %s gles=%d old_platform=%d",
+                 detail, gles, old_platform);
         fs_passthrough_log_line(line);
         if (gles) {
             ALOGI("vendor match: OpenGL ES 3 video output, Vulkan instance is not created\n");
             fs_passthrough_log_line("video-output request backend=gles3 reason=vendor-match stage=native-setup");
+            mp->ffplayer->vout = SDL_VoutAndroid_CreateForOpenGLES3();
+        } else if (old_platform) {
+            /*
+             * Present backend only. This does not set the Dune/Realtek
+             * allowlist, so the direct HDR window stays off.
+             */
+            ALOGI("old platform: OpenGL ES 3 video output, Vulkan instance is not created\n");
+            fs_passthrough_log_line("video-output request backend=gles3 reason=old-platform stage=native-setup");
             mp->ffplayer->vout = SDL_VoutAndroid_CreateForOpenGLES3();
         } else if (verge_vulkan_fallback_failed()) {
             ALOGI("vulkan failed earlier in this process: OpenGL ES 3 video output\n");

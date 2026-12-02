@@ -540,6 +540,8 @@ void SDL_VoutAndroid_SetAndroidSurface(JNIEnv *env, SDL_Vout *vout, jobject andr
              */
             verge_vulkan_fallback_mark();
             if (!opaque->display_started) {
+                /* prepareAsync has not displayed a frame, so the decoder has
+                 * not opened against this swapchain yet. */
                 vout_fallback_to_gles_l(vout, "vulkan-window");
             } else {
                 fs_passthrough_log_line(
