@@ -1,11 +1,21 @@
 package com.xxxx.emby_tv.data.remote
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
 class ClientLogTextTest {
+    @Test
+    fun endpointStaysUnderApi() {
+        assertEquals(
+            "https://example.test/api/tv-client-logs",
+            ClientLogText.endpoint("https://example.test/"),
+        )
+        assertFalse(ClientLogText.endpoint("https://example.test").contains("/emby/"))
+    }
+
     @Test
     fun secretsAreRedacted() {
         val raw = "open X-Emby-Token: abcdef0123456789abcdef0123456789 Bearer secret-token api_key=abc password=hunter2"
@@ -37,18 +47,56 @@ class ClientLogTextTest {
     }
 
     @Test
-    fun startupDoesNotUploadLogs() {
+    fun bodyStaysUnderOneMegabyte() {
+        val huge = "x".repeat(2_000_000)
+        val body = ClientLogText.jsonBody(huge, "logcat " + "y".repeat(200_000))
+        assertTrue(body.toByteArray(Charsets.UTF_8).size <= ClientLogText.MAX_BODY_BYTES)
+        assertTrue(body.startsWith("{\"log\":"))
+        assertTrue(body.contains("[truncated]"))
+    }
+
+    @Test
+    fun tombstoneFramesAfterBacktraceAreKept() {
+        val raw = """
+            I/FsPassthrough: opened encoded AudioTrack encoding=13
+            F/libc: Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0
+            F/DEBUG: signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0
+            F/DEBUG: backtrace:
+            F/DEBUG: #00 pc 000000000001234 libaudioclient.so (android::AudioTrack::start+32)
+            F/DEBUG: #01 pc 00000000000abcd libfsplayer.so (aout_thread_n+80)
+            I/Other: noise that is not a frame
+        """.trimIndent()
+        val slice = ClientLogText.sliceCrashLog(raw)
+        assertTrue(slice.contains("#00 pc 000000000001234 libaudioclient.so"))
+        assertTrue(slice.contains("#01 pc 00000000000abcd libfsplayer.so"))
+        assertTrue(slice.contains("Fatal signal 11"))
+        assertFalse(slice.contains("noise that is not a frame"))
+    }
+
+    @Test
+    fun quotesAndNewlinesAreEscaped() {
+        val body = ClientLogText.jsonBody("say \"hi\"\nnext", null)
+        assertTrue(body.contains("\\\"hi\\\""))
+        assertTrue(body.contains("\\n"))
+        assertFalse(body.contains("\n"))
+    }
+
+    @Test
+    fun startupUploadsThePreviousLog() {
         val roots = listOf(File("app/src/main"), File("src/main"), File("../app/src/main"))
         val root = roots.firstOrNull { it.isDirectory } ?: error("missing app sources")
         val kotlin = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-        assertTrue(kotlin.any { it.name == "App.kt" })
-        assertFalse(kotlin.any { it.name == "ClientLogUploader.kt" })
-        val joined = kotlin.joinToString("\n") { it.readText() }
-        assertFalse(joined.contains("tv-client-logs"))
-        assertFalse(joined.contains("uploadPending"))
-        assertFalse(joined.contains("ClientLogUploader"))
         val app = kotlin.first { it.name == "App.kt" }.readText()
-        assertTrue(app.contains("FsPassthroughLog.attach"))
-        assertFalse(app.contains("upload"))
+        val uploader = kotlin.first { it.name == "ClientLogUploader.kt" }.readText()
+        val rotate = app.indexOf("ClientLogUploader.rotate")
+        val attach = app.indexOf("FsPassthroughLog.attach")
+        val upload = app.indexOf("ClientLogUploader.uploadPendingAsync")
+        assertTrue(rotate >= 0 && attach > rotate && upload > attach)
+        assertTrue(uploader.contains("passthrough-pending.log"))
+        assertTrue(uploader.contains("ClientLogText.endpoint"))
+        assertTrue(uploader.contains("ClientLogText.jsonBody"))
+        assertFalse(uploader.contains("playbackSpeed"))
+        assertFalse(uploader.contains("hdrToSdr"))
+        assertFalse(uploader.contains("passthroughEnabled"))
     }
 }

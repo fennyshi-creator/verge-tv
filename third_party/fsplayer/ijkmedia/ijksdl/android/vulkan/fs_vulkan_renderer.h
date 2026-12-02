@@ -120,6 +120,16 @@ FSVulkanRenderer *fs_vulkan_renderer_create(void);
 /* 设置/更新渲染目标窗口；首次设置时创建 swapchain 与渲染资源。 */
 int fs_vulkan_renderer_set_surface(FSVulkanRenderer *r, ANativeWindow *window);
 
+/* Picture state copied when this renderer is replaced by OpenGL. */
+void fs_vulkan_renderer_get_rotate_degrees(FSVulkanRenderer *r, float *x, float *y, float *z);
+void fs_vulkan_renderer_get_color_adjust(FSVulkanRenderer *r, float *brightness,
+                                         float *saturation, float *contrast);
+void fs_vulkan_renderer_get_background_color(FSVulkanRenderer *r, int *red, int *green, int *blue);
+void fs_vulkan_renderer_get_background_blur(FSVulkanRenderer *r, int *iterations, float *sigma);
+int  fs_vulkan_renderer_get_allow_hdr_display(FSVulkanRenderer *r);
+/* 1 after a fatal present or repeated swapchain rebuild. Not set for OUT_OF_DATE. */
+int  fs_vulkan_renderer_output_failed(FSVulkanRenderer *r);
+
 /*
  * 渲染一帧 YUV 画面。
  * frame 为解码帧（YUV420P 或 NV12，其它格式内部先转 YUV420P）。

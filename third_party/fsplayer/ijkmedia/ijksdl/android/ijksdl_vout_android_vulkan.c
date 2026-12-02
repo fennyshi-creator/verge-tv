@@ -24,13 +24,16 @@
 #include "ijksdl_vout_android_vulkan.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <jni.h>
 #include <android/native_window_jni.h>
+#include "verge_vulkan_fallback.h"
 
 #include "ijksdl/ijksdl_vout_internal.h"
 #include "ijksdl/ijksdl_gpu.h"
 #include "ijksdl/ffmpeg/ijksdl_vout_overlay_ffmpeg.h"
 #include "ijkplayer/ff_ffplay_def.h"
+#include "libavutil/pixfmt.h"
 #include "vulkan/fs_vulkan_renderer.h"
 #include "vulkan/ijksdl_gpu_vulkan.h"
 #include "gles3/fs_gles_renderer.h"
@@ -42,9 +45,13 @@
 
 struct SDL_Vout_Opaque {
     FSVulkanRenderer *renderer;
-    FSGLESRenderer *gles;         /* Dune / RTD1619. Vulkan is not created. */
+    FSGLESRenderer *gles;         /* Dune / RTD1619, or a Vulkan failure on this vout. */
     SDL_GPU *gpu;                 /* 字幕用的纹理/FBO 层（跑在同一个 Vulkan device 上）*/
+    SDL_GPU **player_gpu;         /* FFPlayer.gpu. Not a playback setting. */
     ANativeWindow *native_window;
+    int display_started;
+    int fallback_pending;
+    const char *fallback_reason;
 
 #if IS_TILEGRID_HEIC_ENABLED
     /* HEIC tile grid 合成画布（CPU 合成，只做一次，之后当普通单帧用） */
@@ -261,13 +268,113 @@ done:
 }
 #endif /* IS_TILEGRID_HEIC_ENABLED */
 
+/*
+ * Replace a Vulkan renderer with the existing OpenGL one on this same vout.
+ * The caller holds vout->mutex and must already have released any subtitle
+ * texture that referenced the Vulkan device. Does not touch the vendor allowlist.
+ */
+static int vout_fallback_to_gles_l(SDL_Vout *vout, const char *reason)
+{
+    SDL_Vout_Opaque *opaque;
+    FSGLESRenderer *gles;
+    FSVulkanRenderer *vulkan;
+    SDL_GPU *old_gpu;
+    int mode = FS_SCALING_MODE_ASPECT_FIT;
+    int allow_hdr = 1;
+    int blur_iterations = 3;
+    int bg_r = 0, bg_g = 0, bg_b = 0;
+    float rot_x = 0, rot_y = 0, rot_z = 0;
+    float brightness = 1, saturation = 1, contrast = 1, blur_sigma = 30;
+    char line[192];
+
+    if (!vout || !vout->opaque)
+        return -1;
+    opaque = vout->opaque;
+    opaque->fallback_pending = 0;
+    if (opaque->gles)
+        return 0;
+    vulkan = opaque->renderer;
+    if (!vulkan)
+        return -1;
+
+    gles = fs_gles_renderer_create();
+    if (!gles) {
+        fs_passthrough_log_line("video-output backend=gles3 result=create-failed reason=vulkan-fallback");
+        return -1;
+    }
+
+    mode = fs_vulkan_renderer_get_scaling_mode(vulkan);
+    fs_vulkan_renderer_get_rotate_degrees(vulkan, &rot_x, &rot_y, &rot_z);
+    fs_vulkan_renderer_get_color_adjust(vulkan, &brightness, &saturation, &contrast);
+    fs_vulkan_renderer_get_background_color(vulkan, &bg_r, &bg_g, &bg_b);
+    fs_vulkan_renderer_get_background_blur(vulkan, &blur_iterations, &blur_sigma);
+    allow_hdr = fs_vulkan_renderer_get_allow_hdr_display(vulkan);
+
+    old_gpu = opaque->gpu;
+    if (old_gpu)
+        SDL_VulkanGPU_DetachDevice(old_gpu);
+    if (opaque->player_gpu && *opaque->player_gpu == old_gpu)
+        SDL_GPUFreeP(opaque->player_gpu);
+    else if (old_gpu)
+        SDL_GPUFreeP(&old_gpu);
+    opaque->gpu = NULL;
+
+    fs_vulkan_renderer_destroy(vulkan);
+    opaque->renderer = NULL;
+    opaque->gles = gles;
+    opaque->gpu = fs_gles_renderer_get_gpu(gles);
+    if (opaque->player_gpu)
+        *opaque->player_gpu = opaque->gpu;
+
+    fs_gles_renderer_set_scaling_mode(gles, mode);
+    fs_gles_renderer_set_rotate_degrees(gles, rot_x, rot_y, rot_z);
+    fs_gles_renderer_set_color_adjust(gles, brightness, saturation, contrast);
+    fs_gles_renderer_set_background_color(gles, bg_r, bg_g, bg_b);
+    fs_gles_renderer_set_background_blur(gles, blur_iterations, blur_sigma);
+    fs_gles_renderer_set_allow_hdr_display(gles, allow_hdr);
+    if (opaque->native_window)
+        fs_gles_renderer_set_surface(gles, opaque->native_window);
+
+    verge_vulkan_fallback_mark();
+    snprintf(line, sizeof(line),
+             "video-output request backend=gles3 reason=%s stage=fallback",
+             reason ? reason : "vulkan");
+    fs_passthrough_log_line(line);
+    ALOGI("video output fell back to OpenGL ES 3 (%s)\n", reason ? reason : "vulkan");
+    return 1;
+}
+
+static void vout_note_vulkan_failure(SDL_Vout_Opaque *opaque, const AVFrame *frame)
+{
+    if (!opaque || opaque->gles || !opaque->renderer || opaque->fallback_reason)
+        return;
+    if (!fs_vulkan_renderer_output_failed(opaque->renderer))
+        return;
+    /*
+     * A hardware frame still targets the Vulkan image reader. Destroying that
+     * reader would pull the decoder surface out from under this play. Remember
+     * the failure and use OpenGL when the next player is created. Software
+     * frames have no decoder surface, so this same frame can be drawn again.
+     */
+    verge_vulkan_fallback_mark();
+    opaque->fallback_reason = "vulkan-present";
+    if (frame && frame->format == AV_PIX_FMT_MEDIACODEC) {
+        fs_passthrough_log_line(
+            "video-output vulkan present failed; hardware surface stays until the next play");
+        return;
+    }
+    opaque->fallback_pending = 1;
+}
+
 static int vout_display_overlay_l(SDL_Vout *vout, const Frame *frame, SDL_TextureOverlay *sub_overlay)
 {
     SDL_Vout_Opaque *opaque = vout->opaque;
+    int shown = 0;
     if (!opaque || (!opaque->renderer && !opaque->gles)) {
         ALOGE("vout_display_overlay_l: no video renderer\n");
         return -1;
     }
+    opaque->display_started = 1;
 
     /*
      * 字幕叠加：字幕线程已经用 opaque->gpu（SDL_GPU）把这一帧的字幕画进纹理
@@ -308,8 +415,11 @@ static int vout_display_overlay_l(SDL_Vout *vout, const Frame *frame, SDL_Textur
         ALOGV("vout_display_overlay_l: subtitle only\n");
         if (opaque->gles)
             fs_gles_renderer_display_sub_overlay(opaque->gles);
-        else
-            fs_vulkan_renderer_display_sub_overlay(opaque->renderer);
+        else {
+            shown = fs_vulkan_renderer_display_sub_overlay(opaque->renderer);
+            vout_note_vulkan_failure(opaque, NULL);
+            return shown;
+        }
         return 0;
     }
 
@@ -322,8 +432,10 @@ static int vout_display_overlay_l(SDL_Vout *vout, const Frame *frame, SDL_Textur
     if (opaque->gles)
         return fs_gles_renderer_display(opaque->gles, av_frame,
                                         disp_w, disp_h, rotate, sar_num, sar_den);
-    return fs_vulkan_renderer_display(opaque->renderer, av_frame,
-                                      disp_w, disp_h, rotate, sar_num, sar_den);
+    shown = fs_vulkan_renderer_display(opaque->renderer, av_frame,
+                                       disp_w, disp_h, rotate, sar_num, sar_den);
+    vout_note_vulkan_failure(opaque, av_frame);
+    return shown;
 }
 
 static int vout_display_overlay(SDL_Vout *vout, const Frame *frame, SDL_TextureOverlay *sub_overlay)
@@ -409,14 +521,75 @@ void SDL_VoutAndroid_SetAndroidSurface(JNIEnv *env, SDL_Vout *vout, jobject andr
 
     if (android_surface) {
         opaque->native_window = ANativeWindow_fromSurface(env, android_surface);
+        if (!opaque->native_window && opaque->renderer && !opaque->gles)
+            fs_passthrough_log_line("video-output vulkan window-attach failed");
     }
 
     if (opaque->gles)
         fs_gles_renderer_set_surface(opaque->gles, opaque->native_window);
-    else if (opaque->renderer)
+    else if (opaque->renderer && opaque->native_window) {
+        int attached = fs_vulkan_renderer_set_surface(opaque->renderer, opaque->native_window);
+        int width = ANativeWindow_getWidth(opaque->native_window);
+        int height = ANativeWindow_getHeight(opaque->native_window);
+        if (attached != 0 && width > 0 && height > 0) {
+            /*
+             * Window and swapchain setup failed on a real surface. Switch
+             * now when playback has not displayed yet, so the decoder opens
+             * against OpenGL. After frames have started, wait until the
+             * subtitle texture from this device has been released.
+             */
+            verge_vulkan_fallback_mark();
+            if (!opaque->display_started) {
+                vout_fallback_to_gles_l(vout, "vulkan-window");
+            } else {
+                fs_passthrough_log_line(
+                    "video-output vulkan window failed after decode started; opengl on the next play");
+            }
+        } else if (attached != 0) {
+            char line[128];
+            snprintf(line, sizeof(line),
+                     "video-output vulkan window-not-ready w=%d h=%d", width, height);
+            fs_passthrough_log_line(line);
+        }
+    } else if (opaque->renderer) {
         fs_vulkan_renderer_set_surface(opaque->renderer, opaque->native_window);
+    }
 
     SDL_UnlockMutex(vout->mutex);
+}
+
+void SDL_VoutAndroid_BindPlayerGPU(SDL_Vout *vout, SDL_GPU **player_gpu)
+{
+    if (!vout || !vout->opaque)
+        return;
+    vout->opaque->player_gpu = player_gpu;
+}
+
+int SDL_VoutAndroid_FallbackPending(SDL_Vout *vout)
+{
+    int pending;
+    if (!vout || !vout->opaque)
+        return 0;
+    SDL_LockMutex(vout->mutex);
+    pending = vout->opaque->fallback_pending && !vout->opaque->gles;
+    SDL_UnlockMutex(vout->mutex);
+    return pending;
+}
+
+int SDL_VoutAndroid_TakePendingFallback(SDL_Vout *vout)
+{
+    int switched = 0;
+    const char *reason;
+    if (!vout || !vout->opaque)
+        return 0;
+    SDL_LockMutex(vout->mutex);
+    reason = vout->opaque->fallback_reason ? vout->opaque->fallback_reason : "vulkan-present";
+    if (vout->opaque->fallback_pending && !vout->opaque->gles)
+        switched = vout_fallback_to_gles_l(vout, reason) > 0;
+    else
+        vout->opaque->fallback_pending = 0;
+    SDL_UnlockMutex(vout->mutex);
+    return switched;
 }
 
 int SDL_VoutAndroid_IsMediaCodecSupported(SDL_Vout *vout)

@@ -33,6 +33,7 @@
 #include "pipeline/ffpipeline_android.h"
 #include "ijksdl/android/android_audiotrack.h"
 #include "ijksdl/android/verge_vendor.h"
+#include "ijksdl/android/verge_vulkan_fallback.h"
 
 IjkMediaPlayer *ijkmp_android_create(int(*msg_loop)(void*))
 {
@@ -50,12 +51,20 @@ IjkMediaPlayer *ijkmp_android_create(int(*msg_loop)(void*))
             ALOGI("vendor match: OpenGL ES 3 video output, Vulkan instance is not created\n");
             fs_passthrough_log_line("video-output request backend=gles3 reason=vendor-match stage=native-setup");
             mp->ffplayer->vout = SDL_VoutAndroid_CreateForOpenGLES3();
+        } else if (verge_vulkan_fallback_failed()) {
+            ALOGI("vulkan failed earlier in this process: OpenGL ES 3 video output\n");
+            fs_passthrough_log_line("video-output request backend=gles3 reason=vulkan-unusable stage=native-setup");
+            mp->ffplayer->vout = SDL_VoutAndroid_CreateForOpenGLES3();
         } else {
             mp->ffplayer->vout = SDL_VoutAndroid_CreateForVulkan();
-            if (mp->ffplayer->vout)
+            if (mp->ffplayer->vout) {
                 fs_passthrough_log_line("video-output request backend=vulkan result=created stage=native-setup");
-            else
+            } else {
                 fs_passthrough_log_line("video-output request backend=vulkan result=create-failed stage=native-setup");
+                verge_vulkan_fallback_mark();
+                fs_passthrough_log_line("video-output request backend=gles3 reason=vulkan-create-failed stage=native-setup");
+                mp->ffplayer->vout = SDL_VoutAndroid_CreateForOpenGLES3();
+            }
         }
     }
     if (!mp->ffplayer->vout)
@@ -67,6 +76,7 @@ IjkMediaPlayer *ijkmp_android_create(int(*msg_loop)(void*))
      * 所有权归 ffplayer，由 ffp_destroy 里的 SDL_GPUFreeP 释放。
      */
     mp->ffplayer->gpu = SDL_VoutAndroid_GetGPU(mp->ffplayer->vout);
+    SDL_VoutAndroid_BindPlayerGPU(mp->ffplayer->vout, &mp->ffplayer->gpu);
     if (mp->ffplayer->gpu) {
         ALOGI("subtitle gpu ready\n");
     } else {
