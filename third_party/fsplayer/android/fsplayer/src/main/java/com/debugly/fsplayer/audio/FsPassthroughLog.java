@@ -7,10 +7,13 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 
 /**
- * Private-file log of playback. Each synced line is flushed before the caller
- * returns, so a process death still leaves the last step on disk.
+ * Private-file log of playback. A playback, audio, or read thread only queues
+ * the line and returns. A single background thread appends, fsyncs, and rewrites
+ * the ring when the file is over the cap, so those callers do not open the file.
  *
  * The file is capped. Once it fills, older once-per-second snapshots are
  * dropped and the newest lines stay, along with the opening header and the
@@ -20,9 +23,15 @@ public final class FsPassthroughLog {
     public static final int MAX_BYTES = 800 * 1024;
     public static final int HEADER_BYTES = 32 * 1024;
     public static final String RING_MARK = "--- log ring dropped older lines ---";
-    private static final Object LOCK = new Object();
-    private static File file;
+    private static final Object QUEUE = new Object();
+    private static final Object WRITE = new Object();
+    private static final ArrayDeque<byte[]> pending = new ArrayDeque<>();
+    private static volatile File file;
     private static int bytes;
+    private static long seq;
+    private static long durableSeq;
+    private static Thread writer;
+    private static FileOutputStream open;
 
     private FsPassthroughLog() {
     }
@@ -31,32 +40,43 @@ public final class FsPassthroughLog {
         if (context == null) {
             return;
         }
-        synchronized (LOCK) {
-            file = new File(context.getFilesDir(), "passthrough.log");
-            bytes = file.exists() ? (int) Math.min(file.length(), Integer.MAX_VALUE) : 0;
-        }
+        attachFile(new File(context.getFilesDir(), "passthrough.log"));
         note("version=" + (version == null ? "" : version));
     }
 
-    public static void note(String line) {
-        write(line, true);
-    }
-
-    /** Append and flush, without fsync. The next note() or sync() pushes it to disk. */
-    public static void noteBuffered(String line) {
-        write(line, false);
-    }
-
-    public static void sync() {
-        synchronized (LOCK) {
-            syncLocked();
+    /** Point the logger at a file. Tests use this; playback uses {@link #attach}. */
+    public static void attachFile(File target) {
+        if (target == null) {
+            return;
+        }
+        synchronized (WRITE) {
+            closeOpen();
+            file = target;
+            bytes = target.exists() ? (int) Math.min(target.length(), Integer.MAX_VALUE) : 0;
         }
     }
 
-    /** Fsync the live file and return its bytes. Empty when logging was not attached. */
+    public static void note(String line) {
+        enqueue(line);
+    }
+
+    /** Queue a line. Disk work happens on the writer thread, same as {@link #note}. */
+    public static void noteBuffered(String line) {
+        enqueue(line);
+    }
+
+    /**
+     * Wait until every line queued so far has been fsynced by the writer thread.
+     * Playback threads do not call this on the hot path. Upload and shutdown do.
+     */
+    public static void sync() {
+        awaitDurable();
+    }
+
+    /** Fsync the queued lines on the writer thread and return the file bytes. */
     public static byte[] snapshot() {
-        synchronized (LOCK) {
-            syncLocked();
+        awaitDurable();
+        synchronized (WRITE) {
             if (file == null || !file.exists()) {
                 return new byte[0];
             }
@@ -107,6 +127,142 @@ public final class FsPassthroughLog {
                 || line.startsWith("audio passthrough")
                 || line.startsWith("audio format")
                 || line.equals(RING_MARK);
+    }
+
+    /** One trailing newline. The writer used to append a second one. */
+    public static byte[] encodeLine(String line) {
+        if (line == null) {
+            return new byte[0];
+        }
+        String text = line.endsWith("\n") ? line : line + "\n";
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void enqueue(String line) {
+        byte[] data = encodeLine(line);
+        if (data.length == 0) {
+            return;
+        }
+        synchronized (QUEUE) {
+            if (file == null) {
+                return;
+            }
+            pending.addLast(data);
+            seq++;
+            ensureWriterLocked();
+            QUEUE.notifyAll();
+        }
+    }
+
+    private static void ensureWriterLocked() {
+        if (writer != null && writer.isAlive()) {
+            return;
+        }
+        writer = new Thread(FsPassthroughLog::writerLoop, "fs-passthrough-log");
+        writer.setDaemon(true);
+        writer.start();
+    }
+
+    private static void awaitDurable() {
+        synchronized (QUEUE) {
+            long need = seq;
+            while (durableSeq < need) {
+                ensureWriterLocked();
+                try {
+                    QUEUE.wait();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    private static void writerLoop() {
+        for (;;) {
+            ArrayList<byte[]> batch = new ArrayList<>();
+            long target;
+            synchronized (QUEUE) {
+                while (pending.isEmpty()) {
+                    try {
+                        QUEUE.wait();
+                    } catch (InterruptedException interrupted) {
+                        // Stay alive. A dead writer would leave snapshot() waiting.
+                    }
+                }
+                batch.addAll(pending);
+                pending.clear();
+                target = seq;
+            }
+            try {
+                writeBatch(batch);
+            } catch (Throwable ignored) {
+                // A log failure must not take down playback.
+            } finally {
+                synchronized (QUEUE) {
+                    if (target > durableSeq) {
+                        durableSeq = target;
+                    }
+                    QUEUE.notifyAll();
+                }
+            }
+        }
+    }
+
+    private static void writeBatch(ArrayList<byte[]> batch) {
+        synchronized (WRITE) {
+            if (file == null || batch.isEmpty()) {
+                return;
+            }
+            int add = 0;
+            for (byte[] data : batch) {
+                add += data.length;
+            }
+            try {
+                if ((long) bytes + add > MAX_BYTES) {
+                    closeOpen();
+                    byte[] incoming = new byte[add];
+                    int offset = 0;
+                    for (byte[] data : batch) {
+                        System.arraycopy(data, 0, incoming, offset, data.length);
+                        offset += data.length;
+                    }
+                    byte[] kept = ringKeep(readFile(file), incoming, HEADER_BYTES, MAX_BYTES);
+                    FileOutputStream out = new FileOutputStream(file, false);
+                    try {
+                        out.write(kept);
+                        out.flush();
+                        out.getFD().sync();
+                    } finally {
+                        out.close();
+                    }
+                    bytes = kept.length;
+                    return;
+                }
+                if (open == null) {
+                    open = new FileOutputStream(file, true);
+                }
+                for (byte[] data : batch) {
+                    open.write(data);
+                }
+                open.flush();
+                open.getFD().sync();
+                bytes += add;
+            } catch (Throwable ignored) {
+                closeOpen();
+            }
+        }
+    }
+
+    private static void closeOpen() {
+        if (open == null) {
+            return;
+        }
+        try {
+            open.close();
+        } catch (Throwable ignored) {
+        }
+        open = null;
     }
 
     private static String ringKeepText(String text, int headerBytes, int maxBytes) {
@@ -193,68 +349,6 @@ public final class FsPassthroughLog {
             }
         }
         return out.toString();
-    }
-
-    private static void syncLocked() {
-        if (file == null) {
-            return;
-        }
-        FileOutputStream out = null;
-        try {
-            out = new FileOutputStream(file, true);
-            out.getFD().sync();
-        } catch (Throwable ignored) {
-        } finally {
-            if (out != null) {
-                try {
-                    out.close();
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-    }
-
-    private static void write(String line, boolean sync) {
-        if (line == null) {
-            return;
-        }
-        String text = line.endsWith("\n") ? line : line + "\n";
-        synchronized (LOCK) {
-            if (file == null) {
-                return;
-            }
-            FileOutputStream out = null;
-            try {
-                byte[] data = (text + "\n").getBytes(StandardCharsets.UTF_8);
-                if ((long) bytes + data.length > MAX_BYTES) {
-                    byte[] kept = ringKeep(readFile(file), data, HEADER_BYTES, MAX_BYTES);
-                    out = new FileOutputStream(file, false);
-                    out.write(kept);
-                    out.flush();
-                    if (sync) {
-                        out.getFD().sync();
-                    }
-                    bytes = kept.length;
-                    return;
-                }
-                out = new FileOutputStream(file, true);
-                out.write(data);
-                out.flush();
-                if (sync) {
-                    out.getFD().sync();
-                }
-                bytes += data.length;
-            } catch (Throwable ignored) {
-                // A log failure must not take down playback.
-            } finally {
-                if (out != null) {
-                    try {
-                        out.close();
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
-        }
     }
 
     private static byte[] readFile(File source) {

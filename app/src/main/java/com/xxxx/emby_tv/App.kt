@@ -30,6 +30,7 @@ class App : Application() {
                     "fatal ${thread.name} ${throwable.javaClass.name}: ${throwable.message}\n" +
                         Log.getStackTraceString(throwable)
                 )
+                FsPassthroughLog.sync()
             } catch (_: Throwable) {
             }
             Log.e("App", "Uncaught exception on ${thread.name}", throwable)
