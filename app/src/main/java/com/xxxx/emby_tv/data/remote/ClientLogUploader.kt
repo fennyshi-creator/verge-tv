@@ -3,6 +3,7 @@ package com.xxxx.emby_tv.data.remote
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.debugly.fsplayer.audio.FsPassthroughLog
 import com.xxxx.emby_tv.BuildConfig
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -18,6 +19,13 @@ import java.util.concurrent.TimeUnit
  * This is the uploader removed in 1.0.20, restored for field diagnosis until
  * the client is called stable. It does not read Dolby, sync, or HDR settings.
  */
+enum class ClientLogUploadResult {
+    UPLOADED,
+    NEED_LOGIN,
+    NO_LOG,
+    FAILED,
+}
+
 object ClientLogUploader {
     private const val PREFS = "emby_tv"
     private const val LIVE = "passthrough.log"
@@ -41,6 +49,18 @@ object ClientLogUploader {
         live.delete()
     }
 
+    /**
+     * Flush the live log and POST it, plus any pending file from the last
+     * cold start. The live file stays in place so playback can keep writing.
+     */
+    fun uploadCurrentAsync(context: Context, onDone: (ClientLogUploadResult) -> Unit) {
+        val app = context.applicationContext
+        Thread {
+            val result = uploadCurrent(app)
+            Handler(Looper.getMainLooper()).post { onDone(result) }
+        }.start()
+    }
+
     fun uploadPendingAsync(context: Context) {
         val app = context.applicationContext
         Thread {
@@ -53,6 +73,32 @@ object ClientLogUploader {
         }.start()
     }
 
+    private fun uploadCurrent(context: Context): ClientLogUploadResult {
+        val account = account(context) ?: return ClientLogUploadResult.NEED_LOGIN
+        val liveText = FsPassthroughLog.snapshot().toString(Charsets.UTF_8)
+        val pending = File(context.filesDir, PENDING)
+        val pendingText = if (pending.exists() && pending.length() > 0L) pending.readText() else ""
+        if (liveText.isEmpty() && pendingText.isEmpty()) return ClientLogUploadResult.NO_LOG
+        val text = buildString {
+            if (pendingText.isNotEmpty()) {
+                append(pendingText)
+                if (liveText.isNotEmpty()) append("\n---\n")
+            }
+            append(liveText)
+        }
+        return try {
+            if (postLog(context, account, text)) {
+                if (pending.exists()) pending.delete()
+                writeAttempts(context, 0)
+                ClientLogUploadResult.UPLOADED
+            } else {
+                ClientLogUploadResult.FAILED
+            }
+        } catch (_: Throwable) {
+            ClientLogUploadResult.FAILED
+        }
+    }
+
     private fun uploadOnce(context: Context): Boolean {
         val pending = File(context.filesDir, PENDING)
         if (!pending.exists() || pending.length() <= 0L) return true
@@ -62,36 +108,46 @@ object ClientLogUploader {
             writeAttempts(context, 0)
             return true
         }
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val server = prefs.getString("serverUrl", null)?.trim().orEmpty()
-        val token = prefs.getString("apiKey", null)?.trim().orEmpty()
-        if (server.isEmpty() || token.isEmpty()) return false
-        val logcat = if (BuildConfig.DEBUG) readLogcat() else null
-        val body = ClientLogText.jsonBody(pending.readText(), logcat)
-        val deviceId = prefs.getString("deviceId", null).orEmpty()
+        val account = account(context) ?: return false
         return try {
-            val request = Request.Builder()
-                .url(ClientLogText.endpoint(server))
-                .addHeader("X-Emby-Token", token)
-                .addHeader("X-Emby-Client", EmbyApi.CLIENT)
-                .addHeader("X-Emby-Client-Version", EmbyApi.CLIENT_VERSION)
-                .addHeader("X-Emby-Device-Name", EmbyApi.DEVICE_NAME)
-                .addHeader("X-Emby-Device-Id", deviceId)
-                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-            HttpClient.getClient(context).newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    pending.delete()
-                    writeAttempts(context, 0)
-                    true
-                } else {
-                    fail(context, attempts)
-                    false
-                }
+            if (postLog(context, account, pending.readText())) {
+                pending.delete()
+                writeAttempts(context, 0)
+                true
+            } else {
+                fail(context, attempts)
+                false
             }
         } catch (_: Throwable) {
             fail(context, attempts)
             false
+        }
+    }
+
+    private class Account(val server: String, val token: String, val deviceId: String)
+
+    private fun account(context: Context): Account? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val server = prefs.getString("serverUrl", null)?.trim().orEmpty()
+        val token = prefs.getString("apiKey", null)?.trim().orEmpty()
+        if (server.isEmpty() || token.isEmpty()) return null
+        return Account(server, token, prefs.getString("deviceId", null).orEmpty())
+    }
+
+    private fun postLog(context: Context, account: Account, text: String): Boolean {
+        val logcat = if (BuildConfig.DEBUG) readLogcat() else null
+        val body = ClientLogText.jsonBody(text, logcat)
+        val request = Request.Builder()
+            .url(ClientLogText.endpoint(account.server))
+            .addHeader("X-Emby-Token", account.token)
+            .addHeader("X-Emby-Client", EmbyApi.CLIENT)
+            .addHeader("X-Emby-Client-Version", EmbyApi.CLIENT_VERSION)
+            .addHeader("X-Emby-Device-Name", EmbyApi.DEVICE_NAME)
+            .addHeader("X-Emby-Device-Id", account.deviceId)
+            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        HttpClient.getClient(context).newCall(request).execute().use { response ->
+            return response.isSuccessful
         }
     }
 

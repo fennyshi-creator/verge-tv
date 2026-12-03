@@ -18,6 +18,7 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -83,6 +84,7 @@ struct FSGLESRenderer {
     float tex_matrix[16];
     AVFrame *mc_last; /* Retains identity: allocator cannot recycle a redisplayed buffer. */
     unsigned long oes_frames, cpu_uploads;
+    int oes_fail_n;
     int mc_failed;
 #ifdef FS_GLES_ANDROID_CODEC
     jclass mc_class;
@@ -274,6 +276,21 @@ static GLuint program_pair(const char *vertex, const char *fs)
 static GLuint program(const char *fs)
 {
     return program_pair(vertex_src, fs);
+}
+extern void fs_passthrough_log_line(const char *line);
+static void oes_fail(FSGLESRenderer *r, const char *reason)
+{
+    char line[192];
+    int n;
+    if (!r || !reason)
+        return;
+    n = ++r->oes_fail_n;
+    if (n != 1 && (n % 30) != 0)
+        return;
+    snprintf(line, sizeof(line),
+             "gles-oes fail reason=%s n=%d w=%d h=%d",
+             reason, n, r->width, r->height);
+    fs_passthrough_log_line(line);
 }
 #include "fs_gles_mediacodec.inc"
 static const float identity[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -1203,6 +1220,8 @@ static int present(FSGLESRenderer *r)
         return 0;
     if (!eglMakeCurrent(r->display, r->surface, r->surface, r->context)) {
         surface_failed(r, eglGetError());
+        if (r->format == AV_PIX_FMT_MEDIACODEC)
+            oes_fail(r, "makecurrent");
         return -1;
     }
     EGLint w = 0, h = 0, error = EGL_SUCCESS;
@@ -1217,18 +1236,26 @@ static int present(FSGLESRenderer *r)
         if (draw_error == GL_NO_ERROR) {
             if (eglSwapBuffers(r->display, r->surface))
                 result = 0;
-            else
+            else {
                 error = eglGetError();
+                if (r->format == AV_PIX_FMT_MEDIACODEC)
+                    oes_fail(r, "swap");
+            }
         } else {
             LOGE("scene draw failed: GL 0x%x format=%d", draw_error, r->format);
-            if (r->format == AV_PIX_FMT_MEDIACODEC)
+            if (r->format == AV_PIX_FMT_MEDIACODEC) {
+                oes_fail(r, "draw");
                 r->mc_failed = 1;
+            }
         }
     }
     if (!eglMakeCurrent(r->display, r->pbuffer, r->pbuffer, r->context))
         result = -1;
-    if (error != EGL_SUCCESS)
+    if (error != EGL_SUCCESS) {
         surface_failed(r, error);
+        if (r->format == AV_PIX_FMT_MEDIACODEC)
+            oes_fail(r, "surface");
+    }
     return result;
 }
 int fs_gles_renderer_display(FSGLESRenderer *r, const AVFrame *frame, int dw, int dh, int rotate,

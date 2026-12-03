@@ -69,8 +69,8 @@ object ClientLogText {
         body = encode(fileLog, cat)
         while (body.toByteArray(Charsets.UTF_8).size > MAX_BODY_BYTES && fileLog.isNotEmpty()) {
             val drop = (fileLog.length / 8).coerceAtLeast(1)
-            fileLog = fileLog.dropLast(drop)
-            body = encode(fileLog + "\n[truncated]\n", "")
+            fileLog = fileLog.drop(drop)
+            body = encode("[truncated]\n" + fileLog, "")
         }
         return body
     }

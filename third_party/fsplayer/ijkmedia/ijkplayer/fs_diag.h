@@ -157,6 +157,30 @@ int fs_diag_since_write_end_ms(int64_t now_us, long long *out_ms);
 int fs_diag_format_clocks(char *out, int out_cap,
                           int aud_valid, long long aud_ms,
                           int vid_valid, long long vid_ms);
+
+/* 1 when vp_duration cannot use this frame's pts gap. */
+int fs_diag_interval_replaced(int same_serial, int pts_ok, double pts_delta,
+                              double max_frame_duration);
+/* 1 when that fallback reused the previous frame's interval (within 1 ms). */
+int fs_diag_interval_from_prev(int replaced, long long used_ms, long long prev_used_ms);
+/* A hardware frame after flush is fresh when its pts is within 500 ms of the seek. */
+int fs_diag_flush_output_fresh(int pts_valid, long long pts_ms, long long target_ms);
+int fs_diag_flush_output_stale(int pts_valid, long long pts_ms, long long target_ms);
+
+/*
+ * One line per second for PCM and passthrough. vid_pts_ms is the picture
+ * timestamp. diff_ms is that timestamp minus the audio clock. -1 means unknown.
+ * flush_age_ms is -1 once the first new picture has been shown.
+ */
+int fs_diag_format_av_second(char *out, int out_cap,
+                             int session, int64_t t_ms,
+                             int vid_valid, long long vid_pts_ms,
+                             int aud_valid, long long aud_ms,
+                             int drop_early, int drop_late,
+                             int frame_w, int frame_h, int disp_w, int disp_h,
+                             long long interval_ms, long long pts_delta_ms,
+                             int interval_replaced, int interval_from_prev,
+                             long long flush_age_ms, int flush_stale);
 int fs_diag_format_read(char *out, int out_cap, int session, int64_t t_ms,
                         int64_t dur_us, int result, const char *stream, int pkt_bytes);
 

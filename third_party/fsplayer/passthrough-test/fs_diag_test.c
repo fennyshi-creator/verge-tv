@@ -267,6 +267,52 @@ static void test_pause_seek_and_drain(void)
                fs_diag_sleep_is_routine(FS_DIAG_SLEEP_HARD_CAP, 40), 0);
 }
 
+static void test_av_second_and_flush(void)
+{
+    char line[640];
+    expect_int("pts gap is kept", fs_diag_interval_replaced(1, 1, 0.041, 10.0), 0);
+    expect_int("zero gap is replaced", fs_diag_interval_replaced(1, 1, 0.0, 10.0), 1);
+    expect_int("huge gap is replaced", fs_diag_interval_replaced(1, 1, 11.0, 10.0), 1);
+    expect_int("new serial is replaced", fs_diag_interval_replaced(0, 1, 0.041, 10.0), 1);
+    expect_int("missing pts is replaced", fs_diag_interval_replaced(1, 0, 0.041, 10.0), 1);
+    expect_int("fallback matches previous interval",
+               fs_diag_interval_from_prev(1, 41, 42), 1);
+    expect_int("a used pts gap is not a replacement",
+               fs_diag_interval_from_prev(0, 41, 41), 0);
+    expect_int("a different fallback is not the previous interval",
+               fs_diag_interval_from_prev(1, 41, 80), 0);
+    expect_int("no previous interval yet",
+               fs_diag_interval_from_prev(1, 41, -1), 0);
+    expect_int("frame well before the seek is stale",
+               fs_diag_flush_output_stale(1, 1000, 90000), 1);
+    expect_int("frame at the seek is fresh",
+               fs_diag_flush_output_fresh(1, 90000, 90000), 1);
+    expect_int("400 ms early is still fresh",
+               fs_diag_flush_output_fresh(1, 89500, 90000), 1);
+    expect_int("invalid pts does not close the window",
+               fs_diag_flush_output_fresh(0, -1, 90000), 0);
+    expect_int("format",
+               fs_diag_format_av_second(line, (int) sizeof(line), 4, 12000,
+                                        1, 118000, 1, 117400,
+                                        3, 2, 3840, 2080, 3840, 2072,
+                                        41, 0, 1, 1, 850, 4),
+               1);
+    expect_has("picture timestamp", line, "vid_pts_ms=118000");
+    expect_has("audio clock", line, "aud_ms=117400");
+    expect_has("difference", line, "diff_ms=600");
+    expect_has("early drops", line, "drop_early=3");
+    expect_has("late drops", line, "drop_late=2");
+    expect_has("coded size", line, "frame_w=3840");
+    expect_has("coded height", line, "frame_h=2080");
+    expect_has("display size", line, "disp_w=3840");
+    expect_has("display height", line, "disp_h=2072");
+    expect_has("replaced interval", line, "interval_replaced=1");
+    expect_has("previous interval", line, "interval_from_prev=1");
+    expect_has("flush age", line, "flush_age_ms=850");
+    expect_has("stale outputs", line, "flush_stale=4");
+    expect_has("both paths", line, "av sync ");
+}
+
 static void test_write_stamp(void)
 {
     long long since = 0;
@@ -290,6 +336,7 @@ int main(void)
     test_reader_sleep();
     test_video_hold_and_clock();
     test_pause_seek_and_drain();
+    test_av_second_and_flush();
     test_write_stamp();
     if (failed) {
         fprintf(stderr, "fs_diag_test failed\n");

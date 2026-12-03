@@ -495,16 +495,173 @@ static void fs_diag_log_snapshot(FFPlayer *ffp, const char *kind)
     }
 }
 
+static void fs_diag_log_av_second(FFPlayer *ffp)
+{
+    char line[640];
+    int sampq = -1;
+    int aud_valid = 0;
+    int vid_clock_valid = 0;
+    long long aud_ms = 0;
+    long long vid_clock_ms = 0;
+    int64_t now;
+    int64_t flush_us;
+    long long flush_age = -1;
+    int flush_stale = 0;
+    int frame_valid;
+    if (!ffp)
+        return;
+    now = fs_diag_mono_us();
+    fs_diag_player_clocks(ffp, &sampq, &aud_valid, &aud_ms, &vid_clock_valid, &vid_clock_ms);
+    (void) sampq;
+    (void) vid_clock_ms;
+    (void) vid_clock_valid;
+    frame_valid = ffp->diag_shown > 0;
+    flush_us = __atomic_load_n(&ffp->diag_flush_us, __ATOMIC_RELAXED);
+    if (flush_us > 0 && !__atomic_load_n(&ffp->diag_flush_picture_logged, __ATOMIC_RELAXED)) {
+        flush_age = (long long) ((now - flush_us) / 1000);
+        flush_stale = __atomic_load_n(&ffp->diag_flush_stale, __ATOMIC_RELAXED);
+    }
+    if (!fs_diag_format_av_second(line, (int) sizeof(line),
+                                  ffp->diag_session, fs_diag_session_ms(now),
+                                  frame_valid, (long long) ffp->diag_shown_pts_ms,
+                                  aud_valid, aud_ms,
+                                  ffp->is ? ffp->is->frame_drops_early : 0,
+                                  ffp->diag_drop_late,
+                                  ffp->diag_frame_w, ffp->diag_frame_h,
+                                  ffp->diag_disp_w, ffp->diag_disp_h,
+                                  (long long) ffp->diag_interval_ms,
+                                  (long long) ffp->diag_pts_delta_ms,
+                                  ffp->diag_interval_replaced,
+                                  ffp->diag_interval_from_prev,
+                                  flush_age, flush_stale))
+        return;
+    fs_passthrough_log_line(line);
+}
+
 static void fs_diag_maybe_second(FFPlayer *ffp)
 {
     int64_t now;
-    if (!fs_diag_iec_on(ffp))
+    if (!ffp)
         return;
     now = fs_diag_mono_us();
     if (ffp->diag_last_snapshot_us != 0 && now - ffp->diag_last_snapshot_us < 1000000)
         return;
     ffp->diag_last_snapshot_us = now;
-    fs_diag_log_snapshot(ffp, "sec");
+    fs_diag_log_av_second(ffp);
+    if (fs_diag_iec_on(ffp))
+        fs_diag_log_snapshot(ffp, "sec");
+}
+
+static void fs_diag_note_interval(FFPlayer *ffp, VideoState *is, Frame *lastvp, Frame *vp, double used)
+{
+    int pts_ok;
+    double delta;
+    int replaced;
+    long long used_ms;
+    long long delta_ms;
+    long long prev;
+    if (!ffp || !is || !lastvp || !vp)
+        return;
+    pts_ok = !isnan(lastvp->pts) && !isnan(vp->pts);
+    delta = pts_ok ? vp->pts - lastvp->pts : 0.0;
+    replaced = fs_diag_interval_replaced(lastvp->frame_serial == vp->frame_serial,
+                                         pts_ok, delta, is->max_frame_duration);
+    used_ms = (long long) (used * 1000.0);
+    delta_ms = pts_ok ? (long long) (delta * 1000.0) : -1;
+    prev = (long long) ffp->diag_interval_ms;
+    ffp->diag_interval_ms = used_ms;
+    ffp->diag_pts_delta_ms = delta_ms;
+    ffp->diag_interval_replaced = replaced;
+    ffp->diag_interval_from_prev = fs_diag_interval_from_prev(replaced, used_ms, prev);
+}
+
+static void fs_diag_on_video_flush(FFPlayer *ffp, Decoder *d)
+{
+    char line[256];
+    int hw;
+    int64_t now;
+    if (!ffp || !d || !d->avctx)
+        return;
+    hw = d->avctx->hw_device_ctx != NULL || d->avctx->pix_fmt == AV_PIX_FMT_MEDIACODEC;
+    now = fs_diag_mono_us();
+    __atomic_store_n(&ffp->diag_flush_us, now, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_serial, d->pkt_serial, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_hw, hw, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_out, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_stale, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_out_closed, hw ? 0 : 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_picture_logged, 0, __ATOMIC_RELAXED);
+    snprintf(line, sizeof(line),
+             "video-flush t=%lld serial=%d hw=%d target_ms=%lld",
+             (long long) fs_diag_session_ms(now),
+             d->pkt_serial,
+             hw,
+             (long long) __atomic_load_n(&ffp->diag_seek_target_ms, __ATOMIC_RELAXED));
+    fs_passthrough_log_line(line);
+    if (!hw) {
+        fs_passthrough_log_line(
+            "video-flush-output continued=0 stale=0 since_flush_ms=0 fresh_pts_ms=-1 hw=0");
+    }
+}
+
+static void fs_diag_on_video_output(FFPlayer *ffp, AVFrame *frame)
+{
+    int64_t flush_us;
+    int pts_valid;
+    long long pts_ms;
+    long long target;
+    int out_n;
+    int stale_n;
+    char line[320];
+    if (!ffp || !frame)
+        return;
+    flush_us = __atomic_load_n(&ffp->diag_flush_us, __ATOMIC_RELAXED);
+    if (flush_us == 0 || __atomic_load_n(&ffp->diag_flush_out_closed, __ATOMIC_RELAXED))
+        return;
+    if (frame->format != AV_PIX_FMT_MEDIACODEC && !frame->hw_frames_ctx)
+        return;
+    pts_valid = frame->pts != AV_NOPTS_VALUE && ffp->is && ffp->is->video_st;
+    pts_ms = -1;
+    if (pts_valid)
+        pts_ms = (long long) (frame->pts * av_q2d(ffp->is->video_st->time_base) * 1000.0);
+    target = (long long) __atomic_load_n(&ffp->diag_seek_target_ms, __ATOMIC_RELAXED);
+    if (fs_diag_flush_output_fresh(pts_valid, pts_ms, target)) {
+        out_n = __atomic_load_n(&ffp->diag_flush_out, __ATOMIC_RELAXED);
+        stale_n = __atomic_load_n(&ffp->diag_flush_stale, __ATOMIC_RELAXED);
+        __atomic_store_n(&ffp->diag_flush_out_closed, 1, __ATOMIC_RELAXED);
+        snprintf(line, sizeof(line),
+                 "video-flush-output continued=%d stale=%d since_flush_ms=%lld fresh_pts_ms=%lld hw=1",
+                 out_n, stale_n,
+                 (long long) ((fs_diag_mono_us() - flush_us) / 1000),
+                 pts_ms);
+        fs_passthrough_log_line(line);
+        return;
+    }
+    __atomic_add_fetch(&ffp->diag_flush_out, 1, __ATOMIC_RELAXED);
+    if (fs_diag_flush_output_stale(pts_valid, pts_ms, target))
+        __atomic_add_fetch(&ffp->diag_flush_stale, 1, __ATOMIC_RELAXED);
+}
+
+static void fs_diag_on_flush_picture(FFPlayer *ffp, Frame *vp)
+{
+    int64_t flush_us;
+    char line[320];
+    long long pts_ms;
+    if (!ffp || !vp)
+        return;
+    flush_us = __atomic_load_n(&ffp->diag_flush_us, __ATOMIC_RELAXED);
+    if (flush_us == 0 || __atomic_load_n(&ffp->diag_flush_picture_logged, __ATOMIC_RELAXED))
+        return;
+    __atomic_store_n(&ffp->diag_flush_picture_logged, 1, __ATOMIC_RELAXED);
+    pts_ms = isnan(vp->pts) ? -1 : (long long) (vp->pts * 1000.0);
+    snprintf(line, sizeof(line),
+             "video-flush-picture ms=%lld w=%d h=%d disp_w=%d disp_h=%d pts_ms=%lld",
+             (long long) ((fs_diag_mono_us() - flush_us) / 1000),
+             vp->width, vp->height,
+             vp->disp_w > 0 ? vp->disp_w : vp->width,
+             vp->disp_h > 0 ? vp->disp_h : vp->height,
+             pts_ms);
+    fs_passthrough_log_line(line);
 }
 
 static FsAacAc3Clock *fs_ac3_clock(FFPlayer *ffp)
@@ -944,6 +1101,7 @@ static int decoder_decode_frame(FFPlayer *ffp, Decoder *d, AVFrame *frame, AVSub
                             } else if (!ffp->decoder_reorder_pts) {
                                 frame->pts = frame->pkt_dts;
                             }
+                            fs_diag_on_video_output(ffp, frame);
 
 #if FFP_APPLE_MOBILE_HWDEC_RECOVERY
                             if (d->replay_discard_through_pts != AV_NOPTS_VALUE &&
@@ -1052,6 +1210,8 @@ static int decoder_decode_frame(FFPlayer *ffp, Decoder *d, AVFrame *frame, AVSub
                     
                 if (old_serial != d->pkt_serial) {
                     avcodec_flush_buffers(d->avctx);
+                    if (d->avctx->codec_type == AVMEDIA_TYPE_VIDEO)
+                        fs_diag_on_video_flush(ffp, d);
                     if (d->bsf)
                         av_bsf_flush(d->bsf);
                     d->finished = 0;
@@ -2006,6 +2166,7 @@ retry:
             
             /* compute nominal last_duration */
             last_duration = vp_duration(is, lastvp, vp);
+            fs_diag_note_interval(ffp, is, lastvp, vp, last_duration);
             delay = compute_target_delay(ffp, last_duration, is);
             
             //This strategy is only used when the audio track delay is set and not step and not step_on_seeking, otherwise step play failed.
@@ -2018,6 +2179,7 @@ retry:
                     if (!isnan(vp->pts))
                         update_video_pts(is, vp->pts, vp->pos, vp->frame_serial);
                     SDL_UnlockMutex(is->pictq.mutex);
+                    ffp->diag_drop_late++;
                     frame_queue_next(&is->pictq);
                     goto retry;
                 }
@@ -2070,16 +2232,22 @@ retry:
                 
                 duration = vp_duration(is, vp, nextvp);
                 if(!is->step && (ffp->framedrop > 0 || (ffp->framedrop && get_master_sync_type(is) != AV_SYNC_VIDEO_MASTER)) && time > is->frame_timer + duration) {
+                    ffp->diag_drop_late++;
                     frame_queue_next(&is->pictq);
                     ff_sub_drop_old_frames(is->ffSub);
                     goto retry;
                 }
             }
             
-            if (fs_diag_iec_on(ffp) && !isnan(vp->pts)) {
+            if (!isnan(vp->pts)) {
                 ffp->diag_shown++;
                 ffp->diag_shown_pts_ms = (int64_t) (vp->pts * 1000.0);
             }
+            ffp->diag_frame_w = vp->width;
+            ffp->diag_frame_h = vp->height;
+            ffp->diag_disp_w = vp->disp_w > 0 ? vp->disp_w : vp->width;
+            ffp->diag_disp_h = vp->disp_h > 0 ? vp->disp_h : vp->height;
+            fs_diag_on_flush_picture(ffp, vp);
             frame_queue_next(&is->pictq);
             is->force_refresh = 1;
 
@@ -5777,6 +5945,9 @@ static int read_thread(void *arg)
                 snprintf(line, sizeof(line), "audio seek apply id=%d target_ms=%lld",
                          seek_id_copy, (long long) fftime_to_milliseconds(seek_pos_copy));
                 fs_passthrough_log_line(line);
+                __atomic_store_n(&ffp->diag_seek_target_ms,
+                                 (int64_t) fftime_to_milliseconds(seek_pos_copy),
+                                 __ATOMIC_RELAXED);
             }
             int64_t seek_target_origin = seek_pos_copy;
             int64_t seek_target = seek_pos_copy;

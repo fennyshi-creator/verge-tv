@@ -30,6 +30,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xxxx.emby_tv.R
+import com.xxxx.emby_tv.data.remote.ClientLogUploader
+import com.xxxx.emby_tv.data.remote.ClientLogUploadResult
 import com.xxxx.emby_tv.data.local.PreferencesManager
 import com.xxxx.emby_tv.data.repository.EmbyRepository
 import com.xxxx.emby_tv.ui.home.HomeText
@@ -68,6 +70,8 @@ fun SettingsScreen(
     var proxyOn by remember { mutableStateOf(prefs.proxyEnabled) }
     var updateStatus by remember { mutableStateOf("") }
     var checkingUpdate by remember { mutableStateOf(false) }
+    var uploadingLog by remember { mutableStateOf(false) }
+    var uploadStatus by remember { mutableStateOf("") }
     val server = remember { EmbyRepository.getInstance(context).serverUrl.orEmpty() }
     val focus = remember { FocusRequester() }
     val hdrOff = stringResource(R.string.hdr_sdr_off)
@@ -151,12 +155,36 @@ fun SettingsScreen(
                     subtitlePad = if (subtitlePad >= 80f) 16f else subtitlePad + 8f
                     prefs.subtitleBottomPadding = subtitlePad
                 }
-                "服务器" -> HomeText(
-                    if (server.isBlank()) "未登录" else server,
-                    16.sp,
-                    Color.White,
-                    modifier = Modifier.padding(top = 18.dp),
-                )
+                "服务器" -> {
+                    HomeText(
+                        if (server.isBlank()) "未登录" else server,
+                        16.sp,
+                        Color.White,
+                        modifier = Modifier.padding(top = 18.dp),
+                    )
+                    SettingLine("上传播放日志", if (uploadingLog) "正在上传" else "") {
+                        if (uploadingLog) return@SettingLine
+                        uploadingLog = true
+                        uploadStatus = ""
+                        ClientLogUploader.uploadCurrentAsync(context) { result ->
+                            uploadingLog = false
+                            uploadStatus = when (result) {
+                                ClientLogUploadResult.UPLOADED -> "已上传"
+                                ClientLogUploadResult.NEED_LOGIN -> "请先登录"
+                                ClientLogUploadResult.NO_LOG -> "暂无播放日志"
+                                ClientLogUploadResult.FAILED -> "上传失败，请检查网络或登录状态"
+                            }
+                        }
+                    }
+                    if (uploadStatus.isNotBlank()) {
+                        HomeText(
+                            uploadStatus,
+                            16.sp,
+                            Color.White,
+                            modifier = Modifier.padding(top = 16.dp),
+                        )
+                    }
+                }
                 "代理" -> SettingLine("使用代理", if (proxyOn) "开" else "关") {
                     proxyOn = !proxyOn
                     prefs.proxyEnabled = proxyOn

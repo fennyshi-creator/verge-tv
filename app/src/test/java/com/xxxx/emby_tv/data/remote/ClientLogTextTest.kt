@@ -1,5 +1,6 @@
 package com.xxxx.emby_tv.data.remote
 
+import com.debugly.fsplayer.audio.FsPassthroughLog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -56,6 +57,14 @@ class ClientLogTextTest {
     }
 
     @Test
+    fun oversizedBodyKeepsTheNewestLines() {
+        val body = ClientLogText.jsonBody("HEAD-START\n" + "x".repeat(2_000_000) + "TAIL-END-12345", null)
+        assertTrue(body.contains("TAIL-END-12345"))
+        assertFalse(body.contains("HEAD-START"))
+        assertTrue(body.toByteArray(Charsets.UTF_8).size <= ClientLogText.MAX_BODY_BYTES)
+    }
+
+    @Test
     fun tombstoneFramesAfterBacktraceAreKept() {
         val raw = """
             I/FsPassthrough: opened encoded AudioTrack encoding=13
@@ -82,6 +91,28 @@ class ClientLogTextTest {
     }
 
     @Test
+    fun ringKeepsTheHeaderSeeksAndTheNewestSnapshots() {
+        val header = "version=1.0.35\n"
+        val early = (1..40).joinToString("") { "av sync session=1 t=$it vid_pts_ms=$it\n" }
+        val seek = "audio seek apply id=3 target_ms=5400000\n"
+        val flush = "video-flush t=9 serial=2 hw=1 target_ms=5400000\n"
+        val late = (100..140).joinToString("") { "av sync session=1 t=$it vid_pts_ms=$it\n" }
+        val kept = FsPassthroughLog.ringKeep(
+            (header + early + seek).toByteArray(),
+            (flush + late).toByteArray(),
+            64,
+            700,
+        ).toString(Charsets.UTF_8)
+        assertTrue(kept.contains("version=1.0.35"))
+        assertTrue(kept.contains("audio seek apply id=3"))
+        assertTrue(kept.contains("video-flush t=9"))
+        assertTrue(kept.contains("vid_pts_ms=140\n"))
+        assertFalse(kept.contains("vid_pts_ms=20\n"))
+        assertTrue(kept.toByteArray(Charsets.UTF_8).size <= 700)
+        assertTrue(kept.contains(FsPassthroughLog.RING_MARK))
+    }
+
+    @Test
     fun startupUploadsThePreviousLog() {
         val roots = listOf(File("app/src/main"), File("src/main"), File("../app/src/main"))
         val root = roots.firstOrNull { it.isDirectory } ?: error("missing app sources")
@@ -95,6 +126,22 @@ class ClientLogTextTest {
         assertTrue(uploader.contains("passthrough-pending.log"))
         assertTrue(uploader.contains("ClientLogText.endpoint"))
         assertTrue(uploader.contains("ClientLogText.jsonBody"))
+        assertTrue(uploader.contains("fun uploadCurrentAsync"))
+        assertTrue(uploader.contains("FsPassthroughLog.snapshot"))
+        val manual = uploader.substring(uploader.indexOf("fun uploadCurrent("), uploader.indexOf("private fun uploadOnce"))
+        assertTrue(manual.contains("pending.delete()"))
+        assertFalse(manual.contains("File(context.filesDir, LIVE).delete"))
+        assertFalse(manual.contains("live.delete"))
+        val screen = File(root, "java/com/xxxx/emby_tv/ui/SettingsScreen.kt").readText()
+        val server = screen.indexOf("\"服务器\" ->")
+        val button = screen.indexOf("上传播放日志")
+        val proxy = screen.indexOf("\"代理\" ->")
+        assertTrue(server >= 0 && button > server && proxy > button)
+        assertTrue(screen.contains("已上传"))
+        assertTrue(screen.contains("请先登录"))
+        assertTrue(screen.contains("暂无播放日志"))
+        assertTrue(screen.contains("上传失败，请检查网络或登录状态"))
+        assertFalse(screen.contains("apiKey"))
         assertFalse(uploader.contains("playbackSpeed"))
         assertFalse(uploader.contains("hdrToSdr"))
         assertFalse(uploader.contains("passthroughEnabled"))
