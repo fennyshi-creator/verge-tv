@@ -642,6 +642,25 @@ static void fs_diag_on_video_output(FFPlayer *ffp, AVFrame *frame)
         __atomic_add_fetch(&ffp->diag_flush_stale, 1, __ATOMIC_RELAXED);
 }
 
+static int fs_audio_clock_stuck(FFPlayer *ffp, double aud, int aud_paused)
+{
+    int64_t now;
+    if (!ffp)
+        return 0;
+    if (aud_paused)
+        return 1;
+    if (isnan(aud))
+        return 0;
+    now = fs_diag_mono_us();
+    if (!ffp->diag_aud_stuck_valid || fabs(aud - ffp->diag_aud_stuck_pts) > 0.001) {
+        ffp->diag_aud_stuck_valid = 1;
+        ffp->diag_aud_stuck_pts = aud;
+        ffp->diag_aud_stuck_us = now;
+        return 0;
+    }
+    return now - ffp->diag_aud_stuck_us > 200000;
+}
+
 static void fs_diag_on_flush_picture(FFPlayer *ffp, Frame *vp)
 {
     int64_t flush_us;
@@ -1922,6 +1941,7 @@ static void stream_toggle_pause_l(FFPlayer *ffp, int pause_on)
         touches_sink = 0;
     } else {
         is->paused = is->audclk.paused = is->vidclk.paused = is->extclk.paused = pause_on;
+        SDL_AoutNotePauseOrigin(ffp->aout, fs_sink_pause_origin(is));
         SDL_AoutPauseAudio(ffp->aout, pause_on);
         SDL_AoutSetDevicePause(ffp->aout, pause_on && is->pause_req);
     }
@@ -2142,11 +2162,40 @@ retry:
                 goto retry;
             }
 
+            if (!isnan(vp->pts) && fs_video_seek_too_early(
+                    1, (long long) (vp->pts * 1000.0),
+                    __atomic_load_n(&ffp->diag_seek_target_ms, __ATOMIC_RELAXED))) {
+                if (!ffp->diag_seek_skip_logged) {
+                    char line[160];
+                    ffp->diag_seek_skip_logged = 1;
+                    snprintf(line, sizeof(line),
+                             "video-seek-skip pts_ms=%lld target_ms=%lld",
+                             (long long) (vp->pts * 1000.0),
+                             (long long) __atomic_load_n(&ffp->diag_seek_target_ms, __ATOMIC_RELAXED));
+                    fs_passthrough_log_line(line);
+                }
+                frame_queue_next(&is->pictq);
+                ff_sub_drop_old_frames(is->ffSub);
+                goto retry;
+            }
+
             if (lastvp->frame_serial != vp->frame_serial)
                 is->frame_timer = av_gettime_relative() / 1000000.0;
 
             if (is->paused && !is->step_on_seeking)
                 goto display;
+            if (!is->step && !is->step_on_seeking) {
+                double aud = get_clock(&is->audclk);
+                double vid = get_clock(&is->vidclk);
+                int clocks = !isnan(aud) && !isnan(vid);
+                int stuck = fs_audio_clock_stuck(ffp, aud, is->audclk.paused);
+                if (fs_video_hold_for_audio(
+                        get_master_sync_type(is) == AV_SYNC_AUDIO_MASTER,
+                        0, 0, clocks, clocks ? vid - aud : 0.0, stuck)) {
+                    *remaining_time = FFMIN(*remaining_time, 0.01);
+                    goto display;
+                }
+            }
             /*
              fix after finish seek, video picture display slowly a few seconds bug.
              video and audio pts are NAN,usually video is firstly display,at this time video picture delay is zero, so we wait until audio clock right,because we need use auido sync video.
@@ -5948,6 +5997,8 @@ static int read_thread(void *arg)
                 __atomic_store_n(&ffp->diag_seek_target_ms,
                                  (int64_t) fftime_to_milliseconds(seek_pos_copy),
                                  __ATOMIC_RELAXED);
+                ffp->diag_seek_skip_logged = 0;
+                ffp->diag_aud_stuck_valid = 0;
             }
             int64_t seek_target_origin = seek_pos_copy;
             int64_t seek_target = seek_pos_copy;

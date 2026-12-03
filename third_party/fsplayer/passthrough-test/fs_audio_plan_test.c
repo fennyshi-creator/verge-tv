@@ -1,6 +1,7 @@
 #include "fs_audio_plan.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static int g_failed;
 
@@ -27,6 +28,21 @@ int main(void)
     expect_int("pcm seek does not pause-flush-play", fs_seek_encoded_pause_flush_play(0, 0), 0);
     expect_int("playing seek may resume", fs_seek_resumes_after_flush(0), 1);
     expect_int("paused seek stays paused", fs_seek_resumes_after_flush(1), 0);
+    expect_int("user pause names user", strcmp(fs_pause_reason_name(1), "user") == 0, 1);
+    expect_int("seek pause names seek", strcmp(fs_pause_reason_name(2), "seek") == 0, 1);
+    expect_int("buffer names buffering", strcmp(fs_pause_reason_name(3), "buffering") == 0, 1);
+    expect_int("aac-ac3 buffering does not pause the device",
+               fs_encoded_pause_holds_device(1, 0, 0), 0);
+    expect_int("aac-ac3 user pause still holds the device",
+               fs_encoded_pause_holds_device(1, 0, 1), 1);
+    expect_int("iec buffering still holds the device",
+               fs_encoded_pause_holds_device(1, 1, 0), 1);
+    expect_int("pcm buffering does not hold the device",
+               fs_encoded_pause_holds_device(0, 0, 0), 0);
+    expect_int("aac-ac3 seek plays again", fs_encoded_seek_should_play(0, 0, 1), 1);
+    expect_int("aac-ac3 user pause stays held", fs_encoded_seek_should_play(0, 1, 1), 0);
+    expect_int("iec sink pause stays held", fs_encoded_seek_should_play(1, 0, 1), 0);
+    expect_int("iec playing seek plays again", fs_encoded_seek_should_play(1, 0, 0), 1);
     expect_int("close wait is at least a second", fs_close_wait_ms() >= 1000, 1);
     expect_int("close wait stays under two seconds", fs_close_wait_ms() <= 2000, 1);
     expect_int("stuck write unsticks on close", fs_close_unstick(1, 1), 1);

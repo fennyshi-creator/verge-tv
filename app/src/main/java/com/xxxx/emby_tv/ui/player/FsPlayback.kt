@@ -77,6 +77,9 @@ class FsPlayback(private val appContext: Context) {
     @Volatile private var surface: Surface? = null
     @Volatile private var released = false
     @Volatile private var seekInFlight = false
+    @Volatile private var acceptedSeekMs = -1L
+    @Volatile private var stablePositionMs = 0L
+    @Volatile private var opening = false
     @Volatile private var subtitleResolved = true
     private val gate = Any()
 
@@ -121,11 +124,32 @@ class FsPlayback(private val appContext: Context) {
             false
         }
 
+    val seekActive: Boolean
+        get() = seekInFlight || opening || acceptedSeekMs >= 1_000L
+
     val currentPosition: Long
-        get() = try {
-            (engine?.currentPosition ?: 0L).coerceAtLeast(0L)
-        } catch (_: Exception) {
-            0L
+        get() {
+            val raw = try {
+                engine?.currentPosition
+            } catch (_: Exception) {
+                null
+            }
+            val accepted = acceptedSeekMs
+            if (accepted >= 0L && raw != null && kotlin.math.abs(raw - accepted) <= 2_000L) {
+                acceptedSeekMs = -1L
+                stablePositionMs = raw.coerceAtLeast(0L)
+                return stablePositionMs
+            }
+            if (raw != null && raw >= 1_000L) {
+                val jumpedBack = stablePositionMs >= 1_000L && raw + 5_000L < stablePositionMs
+                val towardSeek = accepted >= 1_000L && kotlin.math.abs(raw - accepted) <= 2_000L
+                if (!jumpedBack || towardSeek) stablePositionMs = raw
+            }
+            if (accepted >= 1_000L && (raw == null || raw + 2_000L < accepted))
+                return accepted
+            if (stablePositionMs >= 1_000L && (raw == null || raw + 5_000L < stablePositionMs))
+                return stablePositionMs
+            return (raw ?: 0L).coerceAtLeast(0L)
         }
 
     val duration: Long
@@ -176,14 +200,22 @@ class FsPlayback(private val appContext: Context) {
         speed: Float = playbackSpeed,
     ) {
         if (released) return
+        val switchingItem = this.url != null && this.url != url
+        if (switchingItem) {
+            acceptedSeekMs = -1L
+            stablePositionMs = 0L
+        }
+        val start = PlaybackResume.startMs(startMs, stablePositionMs, acceptedSeekMs, sameItem = !switchingItem)
+        opening = true
         onEngine {
             val wait = awaitPreviousAudio()
             if (!wait.idle) {
+                opening = false
                 noteEngine("audio release still busy after ${wait.waitedMs}ms; refusing overlapping open")
                 dispatchError("${AUDIO_RELEASE}: previous output still closing waitedMs=${wait.waitedMs}")
                 return@onEngine
             }
-            openOnEngine(url, headers, startMs, passthrough, joc, speed)
+            openOnEngine(url, headers, start, passthrough, joc, speed)
         }
     }
 
@@ -203,7 +235,7 @@ class FsPlayback(private val appContext: Context) {
         this.jocHint = joc && !downmixStereo
         this.passthroughEnabled = passthrough && speed == 1f && !downmixStereo
         noteEngine(
-            "playback-open softwareVideo=$preferSoftwareVideo passthrough=${this.passthroughEnabled} " +
+            "playback-open startMs=$startMs softwareVideo=$preferSoftwareVideo passthrough=${this.passthroughEnabled} " +
                 deviceSnapshot()
         )
         swapEngine()
@@ -316,6 +348,7 @@ class FsPlayback(private val appContext: Context) {
 
     fun seekTo(positionMs: Long) {
         val target = positionMs.coerceAtLeast(0L)
+        acceptedSeekMs = target
         onEngine {
             if (released) return@onEngine
             seekInFlight = true
@@ -664,6 +697,7 @@ class FsPlayback(private val appContext: Context) {
                 // dies. Stay at the start instead.
                 val resume = if (mediaDuration > 0L && startMs >= mediaDuration - 1_500L) 0L else startMs
                 if (resume > 0L) player.seekTo(resume)
+                opening = false
                 setState(STATE_READY)
                 dispatchVideoDecoder("mediacodec")
                 applyTracks(localSubtitlePath)
@@ -684,6 +718,7 @@ class FsPlayback(private val appContext: Context) {
             onEngine {
                 if (released || engine !== player) return@onEngine
                 Log.e(TAG, "FSPlayer error what=$what extra=$extra")
+                opening = false
                 dispatchPlaying(false)
                 setState(STATE_IDLE)
                 val message = when (extra) {

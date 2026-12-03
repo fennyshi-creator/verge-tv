@@ -1579,6 +1579,7 @@ fun PlayerScreen(
                     framesAdvanced = false,
                     stalledLongEnough = now - stillSince >= 2_500L,
                     retriesRemaining = retries < FsPlayback.STALL_REOPEN_LIMIT,
+                    seekOrOpen = player.seekActive,
                 )
             ) {
                 retries++

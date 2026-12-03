@@ -10,5 +10,6 @@ object StallReopen {
         framesAdvanced: Boolean,
         stalledLongEnough: Boolean,
         retriesRemaining: Boolean,
-    ): Boolean = stalledLongEnough && retriesRemaining && !clockAdvanced && !framesAdvanced
+        seekOrOpen: Boolean = false,
+    ): Boolean = !seekOrOpen && stalledLongEnough && retriesRemaining && !clockAdvanced && !framesAdvanced
 }
