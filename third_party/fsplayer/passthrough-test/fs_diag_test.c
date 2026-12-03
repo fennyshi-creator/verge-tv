@@ -291,20 +291,6 @@ static void test_av_second_and_flush(void)
                fs_diag_flush_output_fresh(1, 89500, 90000), 1);
     expect_int("invalid pts does not close the window",
                fs_diag_flush_output_fresh(0, -1, 90000), 0);
-    expect_int("video waits when it is 200 ms ahead",
-               fs_video_hold_for_audio(1, 0, 0, 1, 0.25, 0), 1);
-    expect_int("tens of ms stays in normal sync",
-               fs_video_hold_for_audio(1, 0, 0, 1, 0.04, 0), 0);
-    expect_int("a stuck audio clock holds the picture",
-               fs_video_hold_for_audio(1, 0, 0, 1, 0.0, 1), 1);
-    expect_int("pause does not use the lag hold",
-               fs_video_hold_for_audio(1, 1, 0, 1, 1.0, 1), 0);
-    expect_int("a frame 1s before the seek is not shown",
-               fs_video_seek_too_early(1, 1105116, 1115116), 1);
-    expect_int("a frame 0.4s early is shown",
-               fs_video_seek_too_early(1, 1114700, 1115116), 0);
-    expect_int("a seek to the start does not drop pictures",
-               fs_video_seek_too_early(1, 0, 0), 0);
     expect_int("format",
                fs_diag_format_av_second(line, (int) sizeof(line), 4, 12000,
                                         1, 118000, 1, 117400,

@@ -663,10 +663,6 @@ typedef struct FFPlayer {
     int diag_flush_out_closed;
     int diag_flush_picture_logged;
     int64_t diag_seek_target_ms;
-    int diag_seek_skip_logged;
-    int diag_aud_stuck_valid;
-    double diag_aud_stuck_pts;
-    int64_t diag_aud_stuck_us;
     int diag_byte_cap_n;
     int64_t diag_byte_cap_span_ms;
     FsDiagSleep diag_sleep;
@@ -880,10 +876,6 @@ inline static void ffp_reset_internal(FFPlayer *ffp)
     ffp->diag_flush_out_closed          = 1;
     ffp->diag_flush_picture_logged      = 1;
     ffp->diag_seek_target_ms            = -1;
-    ffp->diag_seek_skip_logged          = 0;
-    ffp->diag_aud_stuck_valid           = 0;
-    ffp->diag_aud_stuck_pts             = 0;
-    ffp->diag_aud_stuck_us              = 0;
     ffp->diag_byte_cap_n                = 0;
     ffp->diag_byte_cap_span_ms          = 0;
     fs_diag_sleep_reset(&ffp->diag_sleep);

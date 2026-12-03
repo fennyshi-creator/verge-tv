@@ -1547,13 +1547,16 @@ fun PlayerScreen(
         var lastFrames = player.displayedFrameCount()
         var stillSince = 0L
         var retries = 0
+        var armed = false
         while (isActive) {
             delay(500)
             if (player.isReleased) break
-            if (!player.playWhenReady || userPaused || seekFeedback) {
+            val waiting = player.seeking || player.playbackState == FsPlayback.STATE_BUFFERING
+            if (!player.playWhenReady || userPaused || seekFeedback || waiting) {
                 lastPos = player.currentPosition
                 lastFrames = player.displayedFrameCount()
                 stillSince = 0L
+                if (waiting) armed = false
                 continue
             }
             val pos = player.currentPosition
@@ -1563,6 +1566,11 @@ fun PlayerScreen(
             val framesAdvanced = frames != lastFrames
             lastPos = pos
             lastFrames = frames
+            if (!armed) {
+                if (clockAdvanced || framesAdvanced) armed = true
+                stillSince = 0L
+                continue
+            }
             if (clockAdvanced || framesAdvanced) {
                 stillSince = 0L
                 if (clockAdvanced) retries = 0
@@ -1579,7 +1587,7 @@ fun PlayerScreen(
                     framesAdvanced = false,
                     stalledLongEnough = now - stillSince >= 2_500L,
                     retriesRemaining = retries < FsPlayback.STALL_REOPEN_LIMIT,
-                    seekOrOpen = player.seekActive,
+                    waitingForData = false,
                 )
             ) {
                 retries++

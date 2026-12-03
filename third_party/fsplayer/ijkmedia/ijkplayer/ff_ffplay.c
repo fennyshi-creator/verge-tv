@@ -208,6 +208,8 @@ static void fs_log_queue_wait(FFPlayer *ffp, PacketQueue *q, int64_t wait_us)
     fs_passthrough_log_line(line);
 }
 
+static void fs_hold_clocks(VideoState *is, int hold);
+
 static int packet_queue_get_or_buffering(FFPlayer *ffp, PacketQueue *q, AVPacket *pkt, int *serial, int *finished)
 {
     assert(finished);
@@ -222,17 +224,26 @@ static int packet_queue_get_or_buffering(FFPlayer *ffp, PacketQueue *q, AVPacket
             int64_t wait_us = 0;
             int kept_playing = 0;
             if (q->is_buffer_indicator && !*finished) {
-                if (fs_passthrough_pause_on_queue_underrun(ffp->audio_passthrough_on))
+                if (fs_underrun_starts_buffering(ffp->audio_passthrough_on, ffp->aac_ac3_on))
                     ffp_toggle_buffering(ffp, 1);
                 else {
-                    /* Block for the next packet. Do not pause the IEC track. */
+                    /* Block for the next packet. IEC must not pause its
+                     * track. AAC-to-AC-3 freezes the clocks instead of
+                     * pausing the output in a loop. */
                     kept_playing = 1;
+                    if (ffp->aac_ac3_on && !ffp->audio_passthrough_on && ffp->is
+                        && !ffp->is->pause_req)
+                        fs_hold_clocks(ffp->is, 1);
                     wait_us = av_gettime_relative();
                 }
             }
             new_packet = packet_queue_get(q, pkt, 1, serial);
-            if (kept_playing)
+            if (kept_playing) {
+                if (ffp->aac_ac3_on && !ffp->audio_passthrough_on && ffp->is
+                    && !ffp->is->pause_req && !ffp->is->buffering_on && !ffp->is->paused)
+                    fs_hold_clocks(ffp->is, 0);
                 fs_log_queue_wait(ffp, q, wait_us);
+            }
             if (new_packet < 0)
                 return -1;
         }
@@ -378,6 +389,7 @@ static int fs_passthrough_is_iec(FFPlayer *ffp)
 
 static double get_clock(Clock *c);
 static void set_clock(Clock *c, double pts, int serial);
+static void fs_hold_clocks(VideoState *is, int hold);
 static void set_clock_at(Clock *c, double pts, int serial, double time);
 static void sync_clock_to_slave(Clock *c, Clock *slave);
 static int get_master_sync_type(VideoState *is);
@@ -642,25 +654,6 @@ static void fs_diag_on_video_output(FFPlayer *ffp, AVFrame *frame)
         __atomic_add_fetch(&ffp->diag_flush_stale, 1, __ATOMIC_RELAXED);
 }
 
-static int fs_audio_clock_stuck(FFPlayer *ffp, double aud, int aud_paused)
-{
-    int64_t now;
-    if (!ffp)
-        return 0;
-    if (aud_paused)
-        return 1;
-    if (isnan(aud))
-        return 0;
-    now = fs_diag_mono_us();
-    if (!ffp->diag_aud_stuck_valid || fabs(aud - ffp->diag_aud_stuck_pts) > 0.001) {
-        ffp->diag_aud_stuck_valid = 1;
-        ffp->diag_aud_stuck_pts = aud;
-        ffp->diag_aud_stuck_us = now;
-        return 0;
-    }
-    return now - ffp->diag_aud_stuck_us > 200000;
-}
-
 static void fs_diag_on_flush_picture(FFPlayer *ffp, Frame *vp)
 {
     int64_t flush_us;
@@ -713,6 +706,10 @@ static void fs_ac3_publish(FFPlayer *ffp)
         fs_aac_ac3_clock_reset(clock);
         ffp->aac_clock_serial = is->audio_clock_serial;
     }
+    /* The seek already parked both clocks on the target. Do not walk the
+     * audio clock until that seek's first new picture is queued. */
+    if (!fs_seek_audio_clock_runs(!is->viddec.after_seek_frame, is->pause_req))
+        return;
     presented = fs_aac_ac3_clock_presented(clock, &source);
     if (isnan(presented))
         return;
@@ -1718,6 +1715,40 @@ static double get_clock(Clock *c)
     return _get_clock_apply_delay(c, 0);
 }
 
+/* Freeze or release the clocks without touching the audio device.
+ * Releasing re-anchors at the frozen pts. Clearing paused alone would
+ * add the wall time spent waiting. */
+static void fs_hold_one_clock(Clock *c, int hold)
+{
+    double pts;
+    if (!c)
+        return;
+    if (hold) {
+        if (c->paused)
+            return;
+        pts = get_clock(c);
+        if (!isnan(pts))
+            set_clock(c, pts, c->clock_serial);
+        c->paused = 1;
+        return;
+    }
+    if (!c->paused)
+        return;
+    pts = get_clock(c);
+    if (!isnan(pts))
+        set_clock(c, pts, c->clock_serial);
+    c->paused = 0;
+}
+
+static void fs_hold_clocks(VideoState *is, int hold)
+{
+    if (!is)
+        return;
+    fs_hold_one_clock(&is->audclk, hold);
+    fs_hold_one_clock(&is->vidclk, hold);
+    fs_hold_one_clock(&is->extclk, hold);
+}
+
 static double get_clock_with_delay(Clock *c)
 {
     return _get_clock_apply_delay(c, 1);
@@ -2162,40 +2193,11 @@ retry:
                 goto retry;
             }
 
-            if (!isnan(vp->pts) && fs_video_seek_too_early(
-                    1, (long long) (vp->pts * 1000.0),
-                    __atomic_load_n(&ffp->diag_seek_target_ms, __ATOMIC_RELAXED))) {
-                if (!ffp->diag_seek_skip_logged) {
-                    char line[160];
-                    ffp->diag_seek_skip_logged = 1;
-                    snprintf(line, sizeof(line),
-                             "video-seek-skip pts_ms=%lld target_ms=%lld",
-                             (long long) (vp->pts * 1000.0),
-                             (long long) __atomic_load_n(&ffp->diag_seek_target_ms, __ATOMIC_RELAXED));
-                    fs_passthrough_log_line(line);
-                }
-                frame_queue_next(&is->pictq);
-                ff_sub_drop_old_frames(is->ffSub);
-                goto retry;
-            }
-
             if (lastvp->frame_serial != vp->frame_serial)
                 is->frame_timer = av_gettime_relative() / 1000000.0;
 
             if (is->paused && !is->step_on_seeking)
                 goto display;
-            if (!is->step && !is->step_on_seeking) {
-                double aud = get_clock(&is->audclk);
-                double vid = get_clock(&is->vidclk);
-                int clocks = !isnan(aud) && !isnan(vid);
-                int stuck = fs_audio_clock_stuck(ffp, aud, is->audclk.paused);
-                if (fs_video_hold_for_audio(
-                        get_master_sync_type(is) == AV_SYNC_AUDIO_MASTER,
-                        0, 0, clocks, clocks ? vid - aud : 0.0, stuck)) {
-                    *remaining_time = FFMIN(*remaining_time, 0.01);
-                    goto display;
-                }
-            }
             /*
              fix after finish seek, video picture display slowly a few seconds bug.
              video and audio pts are NAN,usually video is firstly display,at this time video picture delay is zero, so we wait until audio clock right,because we need use auido sync video.
@@ -5997,8 +5999,6 @@ static int read_thread(void *arg)
                 __atomic_store_n(&ffp->diag_seek_target_ms,
                                  (int64_t) fftime_to_milliseconds(seek_pos_copy),
                                  __ATOMIC_RELAXED);
-                ffp->diag_seek_skip_logged = 0;
-                ffp->diag_aud_stuck_valid = 0;
             }
             int64_t seek_target_origin = seek_pos_copy;
             int64_t seek_target = seek_pos_copy;
@@ -6054,9 +6054,9 @@ static int read_thread(void *arg)
                 } else {
                    set_clock(&is->extclk, seek_target_origin / (double)AV_TIME_BASE, 0);
                 }
-                /* Passthrough only. extra_delay (the lip-sync hold) stays on
-                 * the clocks. PCM seek does not snap here. */
-                if (ffp->audio_passthrough_on || ffp->aac_ac3_on) {
+                /* IEC and AAC-to-AC-3 park both clocks on the target.
+                 * PCM leaves them for the next decoded sample. */
+                if (fs_seek_parks_both_clocks(ffp->audio_passthrough_on, ffp->aac_ac3_on)) {
                     double snapped = seek_target_origin / (double) AV_TIME_BASE;
                     if (is->audio_stream >= 0)
                         set_clock(&is->audclk, snapped, is->audioq.serial);
@@ -7542,7 +7542,8 @@ void ffp_check_buffering_l(FFPlayer *ffp)
 
         if (is->buffer_indicator_queue && is->buffer_indicator_queue->nb_packets > 0) {
             if (   (is->audioq.nb_packets >= MIN_MIN_FRAMES || is->audio_stream < 0 || is->audioq.abort_request)
-                && (is->videoq.nb_packets >= MIN_MIN_FRAMES || is->video_stream < 0 || is->videoq.abort_request)) {
+                && (is->videoq.nb_packets >= MIN_MIN_FRAMES || is->video_stream < 0 || is->videoq.abort_request)
+                && !fs_seek_buffering_waits_for_picture(is->viddec.after_seek_frame, is->video_stream >= 0)) {
                 ffp_toggle_buffering(ffp, 0);
             }
         }

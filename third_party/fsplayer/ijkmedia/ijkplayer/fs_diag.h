@@ -167,12 +167,6 @@ int fs_diag_interval_from_prev(int replaced, long long used_ms, long long prev_u
 int fs_diag_flush_output_fresh(int pts_valid, long long pts_ms, long long target_ms);
 int fs_diag_flush_output_stale(int pts_valid, long long pts_ms, long long target_ms);
 
-/* 1 = keep the current picture. Audio is stuck, or video is more than 200 ms ahead. */
-int fs_video_hold_for_audio(int audio_master, int paused, int stepping,
-                            int clocks_valid, double vid_minus_aud, int aud_stuck);
-/* 1 = this picture is more than 0.5 s before the accepted seek target. */
-int fs_video_seek_too_early(int pts_valid, long long pts_ms, long long target_ms);
-
 /*
  * One line per second for PCM and passthrough. vid_pts_ms is the picture
  * timestamp. diff_ms is that timestamp minus the audio clock. -1 means unknown.

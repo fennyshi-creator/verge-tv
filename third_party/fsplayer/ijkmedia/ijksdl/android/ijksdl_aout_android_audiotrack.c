@@ -204,9 +204,7 @@ static void aout_encoded_pause_flush_play(JNIEnv *env, SDL_Aout *aout)
         return;
     if (opaque->abort_request)
         return;
-    resume = fs_encoded_seek_should_play(
-        opaque->spec.format == AUDIO_IEC61937 || opaque->spec.format == AUDIO_IEC61937_PCM,
-        opaque->device_pause, opaque->pause_on);
+    resume = fs_seek_resumes_after_flush(opaque->pause_on || opaque->device_pause);
     SDL_Android_AudioTrack_pause(env, opaque->atrack);
     /* Close may have started. Leave stop/release to the closer. */
     if (opaque->abort_request)
@@ -339,8 +337,10 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
         if (!opaque->abort_request && opaque->pause_on) {
             int iec = opaque->spec.format == AUDIO_IEC61937
                 || opaque->spec.format == AUDIO_IEC61937_PCM;
-            int hold_device = fs_encoded_pause_holds_device(
-                opaque->encoded, iec, opaque->device_pause);
+            /* User pause holds the device. IEC does too, so its seek can
+             * pause, flush, and play. AAC-to-AC-3 buffering only stops
+             * the feed; the encoded flush still pause-flushes once. */
+            int hold_device = opaque->device_pause || (opaque->encoded && iec);
             int feed_logged = 0;
             const char *who = fs_pause_reason_name(opaque->pause_origin);
             char line[160];
@@ -357,8 +357,7 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
             while (!opaque->abort_request && opaque->pause_on) {
                 iec = opaque->spec.format == AUDIO_IEC61937
                     || opaque->spec.format == AUDIO_IEC61937_PCM;
-                hold_device = fs_encoded_pause_holds_device(
-                    opaque->encoded, iec, opaque->device_pause);
+                hold_device = opaque->device_pause || (opaque->encoded && iec);
                 if (hold_device && !opaque->device_held) {
                     SDL_Android_AudioTrack_pause(env, atrack);
                     opaque->device_held = 1;

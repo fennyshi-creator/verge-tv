@@ -564,25 +564,6 @@ int fs_diag_flush_output_stale(int pts_valid, long long pts_ms, long long target
     return pts_ms + 500 < target_ms;
 }
 
-int fs_video_hold_for_audio(int audio_master, int paused, int stepping,
-                            int clocks_valid, double vid_minus_aud, int aud_stuck)
-{
-    if (!audio_master || paused || stepping)
-        return 0;
-    if (aud_stuck)
-        return 1;
-    if (!clocks_valid)
-        return 0;
-    return vid_minus_aud > 0.200;
-}
-
-int fs_video_seek_too_early(int pts_valid, long long pts_ms, long long target_ms)
-{
-    if (!pts_valid || target_ms < 500)
-        return 0;
-    return pts_ms + 500 < target_ms;
-}
-
 int fs_diag_format_av_second(char *out, int out_cap,
                              int session, int64_t t_ms,
                              int vid_valid, long long vid_pts_ms,
