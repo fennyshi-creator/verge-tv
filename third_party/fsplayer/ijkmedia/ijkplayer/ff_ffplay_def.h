@@ -613,6 +613,8 @@ typedef struct FFPlayer {
     /* Compatible decode: open 2-channel PCM and do not start a compressed track. */
     int pcm_downmix_stereo;
     int aac_ac3_on;
+    /* AAC-to-AC-3 seek: hold the device and the clock until the new picture is shown. */
+    int aac_seek_quiet;
     int aac_ac3_failed;
     int aac_ac3_reset_req;
     int aac_ac3_serial;
@@ -816,6 +818,7 @@ inline static void ffp_reset_internal(FFPlayer *ffp)
     ffp->first_video_frame_rendered = 0;
     ffp->sync_av_start          = 1;
     ffp->enable_accurate_seek   = 0;
+    ffp->aac_seek_quiet         = 0;
     ffp->accurate_seek_timeout  = MAX_ACCURATE_SEEK_TIMEOUT;
 
     ffp->playable_duration_ms           = 0;

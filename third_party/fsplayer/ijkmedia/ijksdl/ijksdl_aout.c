@@ -53,6 +53,12 @@ void SDL_AoutNotePauseOrigin(SDL_Aout *aout, int origin)
         aout->func_note_pause_origin(aout, origin);
 }
 
+void SDL_AoutWake(SDL_Aout *aout)
+{
+    if (aout && aout->func_wake)
+        aout->func_wake(aout);
+}
+
 void SDL_AoutFlushAudio(SDL_Aout *aout)
 {
     if (aout && aout->flush_audio)

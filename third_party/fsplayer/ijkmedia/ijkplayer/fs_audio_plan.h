@@ -69,28 +69,41 @@ static inline int fs_underrun_starts_buffering(int passthrough, int aac_ac3)
     return passthrough ? 0 : 1;
 }
 
-/* Buffering sets pause_on. The device is held for a user pause, or for
- * IEC. AAC-to-AC-3 buffering only stops the feed. */
+/* 1.0.33: any encoded output, including AAC-to-AC-3, holds the device
+ * while paused or buffering. PCM holds it only for a user pause. */
 static inline int fs_pause_holds_device(int device_pause, int encoded, int iec)
 {
-    return device_pause || (encoded && iec);
+    (void) iec;
+    return device_pause || encoded;
 }
 
-/* Seek buffering stays up until the new picture is queued, so the audio
- * clock cannot run while the old frame is still the one on screen. */
+/* 1.0.33 ends seek buffering on the packet water mark. It does not wait
+ * for the new picture. */
 static inline int fs_seek_buffering_waits_for_picture(int after_seek_frame, int has_video)
 {
-    return after_seek_frame && has_video;
+    (void) after_seek_frame;
+    (void) has_video;
+    return 0;
 }
 
-/* 1 = the audio clock may leave the seek target. The new picture has to
- * be out first, and the user must not be paused. */
-static inline int fs_seek_audio_clock_runs(int picture_ready, int user_paused)
+/* After an AAC-to-AC-3 seek, hold that device until the new picture is
+ * displayed. IEC and PCM are not held by this. */
+static inline int fs_seek_quiet_holds(int quiet, int encoded, int iec)
+{
+    return quiet && encoded && !iec;
+}
+
+/* 1 = the audio clock may leave the seek target. It stays parked until
+ * the new picture has been displayed, and while the user is paused. */
+static inline int fs_seek_audio_clock_runs(int picture_shown, int user_paused)
 {
     if (user_paused)
         return 0;
-    return picture_ready ? 1 : 0;
+    return picture_shown ? 1 : 0;
 }
+
+/* 1 while an AAC-to-AC-3 seek is waiting for its new picture. */
+int fs_aac_seek_quiet(void *player);
 
 /* IEC and AAC-to-AC-3 park both clocks on the seek target. PCM leaves
  * them for the next decoded sample, which is the normal ffplay path. */

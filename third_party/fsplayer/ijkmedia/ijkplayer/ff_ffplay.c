@@ -177,7 +177,8 @@ static void fs_log_queue_wait(FFPlayer *ffp, PacketQueue *q, int64_t wait_us)
         wait_ms = 0;
     ffp->audio_wait_logs++;
     n = ffp->audio_wait_logs;
-    if (n > 8 && (n % 16) != 0 && wait_ms < 200)
+    /* Short holes are not useful. Keep the long waits and the first few. */
+    if (n > 4 && wait_ms < 200)
         return;
     {
         char clocks[96];
@@ -665,6 +666,20 @@ static void fs_diag_on_flush_picture(FFPlayer *ffp, Frame *vp)
     fs_passthrough_log_line(line);
 }
 
+int fs_aac_seek_quiet(void *player)
+{
+    FFPlayer *ffp = player;
+    return ffp && ffp->aac_seek_quiet ? 1 : 0;
+}
+
+static void fs_aac_seek_quiet_end(FFPlayer *ffp)
+{
+    if (!ffp || !ffp->aac_seek_quiet)
+        return;
+    ffp->aac_seek_quiet = 0;
+    SDL_AoutWake(ffp->aout);
+}
+
 static FsAacAc3Clock *fs_ac3_clock(FFPlayer *ffp)
 {
     if (!ffp)
@@ -695,16 +710,16 @@ static void fs_ac3_publish(FFPlayer *ffp)
         fs_aac_ac3_clock_reset(clock);
         ffp->aac_clock_serial = is->audio_clock_serial;
     }
-    /* The seek already parked both clocks on the target. Do not walk the
-     * audio clock until that seek's first new picture is queued. */
-    if (!fs_seek_audio_clock_runs(!is->viddec.after_seek_frame, is->pause_req))
+    /* Parked on the seek target until the new picture is displayed.
+     * After that, the clock follows the output, as in 1.0.33. */
+    if (!fs_seek_audio_clock_runs(!ffp->aac_seek_quiet, is->pause_req))
         return;
     presented = fs_aac_ac3_clock_presented(clock, &source);
     if (isnan(presented))
         return;
     set_clock_at(&is->audclk, presented, is->audio_clock_serial, av_gettime_relative() / 1000000.0);
     sync_clock_to_slave(&is->extclk, &is->audclk);
-    if (clock->accepted >= 1536 && ((clock->accepted / 1536) % 32) == 0) {
+    if (clock->accepted >= 1536 && ((clock->accepted / 1536) % 128) == 0) {
         snprintf(line, sizeof(line),
                  "aac-ac3 clock source=%s reason=%s head_valid=%d head_raw=%u ts_status=%d "
                  "ts_frame=%lld ts_nano=%lld accepted=%lld played=%lld queued_bound=%lld cap=%d "
@@ -730,7 +745,7 @@ void fs_ac3_note_display(void *player, double frame_pts)
         return;
     is = ffp->is;
     now = av_gettime_relative();
-    if (ffp->aac_disp_log_us != 0 && now - ffp->aac_disp_log_us < 1000000)
+    if (ffp->aac_disp_log_us != 0 && now - ffp->aac_disp_log_us < 5000000)
         return;
     ffp->aac_disp_log_us = now;
     snprintf(line, sizeof(line),
@@ -2119,6 +2134,7 @@ retry:
             if (is->viddec.finished == is->videoq.serial && is->viddec.after_seek_frame) {
                 int du = (int)(SDL_GetTickHR() - is->viddec.start_seek_time);
                 is->viddec.after_seek_frame = 0;
+                fs_aac_seek_quiet_end(ffp);
                 ffp_notify_msg2(ffp, FFP_MSG_AFTER_SEEK_FIRST_FRAME, du);
             }
             //when no video frame can step display,need pause play,otherwise cause FFP_MSG_COMPLETED.
@@ -2256,6 +2272,8 @@ retry:
             fs_diag_on_flush_picture(ffp, vp);
             frame_queue_next(&is->pictq);
             is->force_refresh = 1;
+            if (ffp->aac_seek_quiet && vp->frame_serial == is->videoq.serial)
+                fs_aac_seek_quiet_end(ffp);
 
             SDL_LockMutex(ffp->is->play_mutex);
             if (is->step) {
@@ -6018,6 +6036,7 @@ static int read_thread(void *arg)
                     if (is->video_stream >= 0)
                         set_clock(&is->vidclk, snapped, is->videoq.serial);
                 }
+                ffp->aac_seek_quiet = (ffp->aac_ac3_on && is->video_stream >= 0) ? 1 : 0;
 
                 is->latest_video_seek_load_serial = is->videoq.serial;
                 is->latest_audio_seek_load_serial = is->audioq.serial;
@@ -6088,6 +6107,7 @@ static int read_thread(void *arg)
                     is->viddec.after_seek_frame = 0;
                     ffp_notify_msg2(ffp, FFP_MSG_AFTER_SEEK_FIRST_FRAME, du);
                 }
+                fs_aac_seek_quiet_end(ffp);
             }
         }
         if (is->queue_attachments_req) {
@@ -7497,8 +7517,7 @@ void ffp_check_buffering_l(FFPlayer *ffp)
 
         if (is->buffer_indicator_queue && is->buffer_indicator_queue->nb_packets > 0) {
             if (   (is->audioq.nb_packets >= MIN_MIN_FRAMES || is->audio_stream < 0 || is->audioq.abort_request)
-                && (is->videoq.nb_packets >= MIN_MIN_FRAMES || is->video_stream < 0 || is->videoq.abort_request)
-                && !fs_seek_buffering_waits_for_picture(is->viddec.after_seek_frame, is->video_stream >= 0)) {
+                && (is->videoq.nb_packets >= MIN_MIN_FRAMES || is->video_stream < 0 || is->videoq.abort_request)) {
                 ffp_toggle_buffering(ffp, 0);
             }
         }
