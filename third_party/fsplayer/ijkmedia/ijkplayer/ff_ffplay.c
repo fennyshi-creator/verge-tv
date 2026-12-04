@@ -208,8 +208,6 @@ static void fs_log_queue_wait(FFPlayer *ffp, PacketQueue *q, int64_t wait_us)
     fs_passthrough_log_line(line);
 }
 
-static void fs_hold_clocks(VideoState *is, int hold);
-
 static int packet_queue_get_or_buffering(FFPlayer *ffp, PacketQueue *q, AVPacket *pkt, int *serial, int *finished)
 {
     assert(finished);
@@ -227,23 +225,15 @@ static int packet_queue_get_or_buffering(FFPlayer *ffp, PacketQueue *q, AVPacket
                 if (fs_underrun_starts_buffering(ffp->audio_passthrough_on, ffp->aac_ac3_on))
                     ffp_toggle_buffering(ffp, 1);
                 else {
-                    /* Block for the next packet. IEC must not pause its
-                     * track. AAC-to-AC-3 freezes the clocks instead of
-                     * pausing the output in a loop. */
+                    /* IEC only. Block for the next packet. Do not enter
+                     * buffering and do not pause the track. */
                     kept_playing = 1;
-                    if (ffp->aac_ac3_on && !ffp->audio_passthrough_on && ffp->is
-                        && !ffp->is->pause_req)
-                        fs_hold_clocks(ffp->is, 1);
                     wait_us = av_gettime_relative();
                 }
             }
             new_packet = packet_queue_get(q, pkt, 1, serial);
-            if (kept_playing) {
-                if (ffp->aac_ac3_on && !ffp->audio_passthrough_on && ffp->is
-                    && !ffp->is->pause_req && !ffp->is->buffering_on && !ffp->is->paused)
-                    fs_hold_clocks(ffp->is, 0);
+            if (kept_playing)
                 fs_log_queue_wait(ffp, q, wait_us);
-            }
             if (new_packet < 0)
                 return -1;
         }
@@ -389,7 +379,6 @@ static int fs_passthrough_is_iec(FFPlayer *ffp)
 
 static double get_clock(Clock *c);
 static void set_clock(Clock *c, double pts, int serial);
-static void fs_hold_clocks(VideoState *is, int hold);
 static void set_clock_at(Clock *c, double pts, int serial, double time);
 static void sync_clock_to_slave(Clock *c, Clock *slave);
 static int get_master_sync_type(VideoState *is);
@@ -1713,40 +1702,6 @@ static double _get_clock_apply_delay(Clock *c, int apply)
 static double get_clock(Clock *c)
 {
     return _get_clock_apply_delay(c, 0);
-}
-
-/* Freeze or release the clocks without touching the audio device.
- * Releasing re-anchors at the frozen pts. Clearing paused alone would
- * add the wall time spent waiting. */
-static void fs_hold_one_clock(Clock *c, int hold)
-{
-    double pts;
-    if (!c)
-        return;
-    if (hold) {
-        if (c->paused)
-            return;
-        pts = get_clock(c);
-        if (!isnan(pts))
-            set_clock(c, pts, c->clock_serial);
-        c->paused = 1;
-        return;
-    }
-    if (!c->paused)
-        return;
-    pts = get_clock(c);
-    if (!isnan(pts))
-        set_clock(c, pts, c->clock_serial);
-    c->paused = 0;
-}
-
-static void fs_hold_clocks(VideoState *is, int hold)
-{
-    if (!is)
-        return;
-    fs_hold_one_clock(&is->audclk, hold);
-    fs_hold_one_clock(&is->vidclk, hold);
-    fs_hold_one_clock(&is->extclk, hold);
 }
 
 static double get_clock_with_delay(Clock *c)

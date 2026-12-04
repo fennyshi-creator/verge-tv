@@ -36,8 +36,12 @@ int main(void)
     expect_int("a real stall may rebuild once", fs_stall_reopens(0, 1, 1), 1);
     expect_int("retries spent do not rebuild", fs_stall_reopens(0, 1, 0), 0);
     expect_int("pcm underrun buffers", fs_underrun_starts_buffering(0, 0), 1);
-    expect_int("iec underrun does not pause", fs_underrun_starts_buffering(1, 0), 0);
-    expect_int("aac-ac3 underrun does not pause the device", fs_underrun_starts_buffering(0, 1), 0);
+    expect_int("iec underrun does not enter buffering", fs_underrun_starts_buffering(1, 0), 0);
+    expect_int("aac-ac3 empty queue enters buffering", fs_underrun_starts_buffering(0, 1), 1);
+    expect_int("aac buffering does not hold the device", fs_pause_holds_device(0, 1, 0), 0);
+    expect_int("iec buffering still holds the device", fs_pause_holds_device(0, 1, 1), 1);
+    expect_int("user pause holds the device", fs_pause_holds_device(1, 1, 0), 1);
+    expect_int("pcm buffering does not hold the device", fs_pause_holds_device(0, 0, 0), 0);
     expect_int("seek waits for the picture", fs_seek_buffering_waits_for_picture(1, 1), 1);
     expect_int("picture arrived, buffering may end", fs_seek_buffering_waits_for_picture(0, 1), 0);
     expect_int("audio only does not wait for a picture", fs_seek_buffering_waits_for_picture(1, 0), 0);

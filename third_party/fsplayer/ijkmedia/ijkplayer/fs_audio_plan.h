@@ -59,14 +59,21 @@ static inline int fs_stall_reopens(int waiting_for_data, int stalled, int retrie
     return stalled && retries_left;
 }
 
-/* PCM underrun starts the normal buffering pause. IEC and AAC-to-AC-3 do
- * not: IEC must not pause its track, and AAC-to-AC-3 only freezes the
- * clocks until data (and, after a seek, the new picture) is back. */
+/* Empty buffer-indicator queue. PCM and AAC-to-AC-3 enter the existing
+ * buffering state (picture pauses, the upper layer is told). IEC does
+ * not: its track must keep running. The aac flag is part of the call so
+ * the decision stays next to the output that used to skip buffering. */
 static inline int fs_underrun_starts_buffering(int passthrough, int aac_ac3)
 {
-    if (passthrough || aac_ac3)
-        return 0;
-    return 1;
+    (void) aac_ac3;
+    return passthrough ? 0 : 1;
+}
+
+/* Buffering sets pause_on. The device is held for a user pause, or for
+ * IEC. AAC-to-AC-3 buffering only stops the feed. */
+static inline int fs_pause_holds_device(int device_pause, int encoded, int iec)
+{
+    return device_pause || (encoded && iec);
 }
 
 /* Seek buffering stays up until the new picture is queued, so the audio

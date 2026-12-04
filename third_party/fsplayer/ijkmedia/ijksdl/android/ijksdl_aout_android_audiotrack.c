@@ -340,7 +340,7 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
             /* User pause holds the device. IEC does too, so its seek can
              * pause, flush, and play. AAC-to-AC-3 buffering only stops
              * the feed; the encoded flush still pause-flushes once. */
-            int hold_device = opaque->device_pause || (opaque->encoded && iec);
+            int hold_device = fs_pause_holds_device(opaque->device_pause, opaque->encoded, iec);
             int feed_logged = 0;
             const char *who = fs_pause_reason_name(opaque->pause_origin);
             char line[160];
@@ -357,7 +357,7 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
             while (!opaque->abort_request && opaque->pause_on) {
                 iec = opaque->spec.format == AUDIO_IEC61937
                     || opaque->spec.format == AUDIO_IEC61937_PCM;
-                hold_device = opaque->device_pause || (opaque->encoded && iec);
+                hold_device = fs_pause_holds_device(opaque->device_pause, opaque->encoded, iec);
                 if (hold_device && !opaque->device_held) {
                     SDL_Android_AudioTrack_pause(env, atrack);
                     opaque->device_held = 1;
