@@ -285,7 +285,7 @@ static void oes_fail(FSGLESRenderer *r, const char *reason)
     if (!r || !reason)
         return;
     n = ++r->oes_fail_n;
-    if (n != 1 && (n % 30) != 0)
+    if (n != 1)
         return;
     snprintf(line, sizeof(line),
              "gles-oes fail reason=%s n=%d w=%d h=%d",

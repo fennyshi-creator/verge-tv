@@ -165,6 +165,12 @@ static void fs_diag_player_clocks(FFPlayer *ffp, int *sampq,
 
 static void fs_log_queue_wait(FFPlayer *ffp, PacketQueue *q, int64_t wait_us)
 {
+    /* Steady queue-wait traces are off. They were written on the audio path. */
+    (void) ffp;
+    (void) q;
+    (void) wait_us;
+    return;
+#if 0
     char line[512];
     int n;
     int wait_ms;
@@ -207,6 +213,7 @@ static void fs_log_queue_wait(FFPlayer *ffp, PacketQueue *q, int64_t wait_us)
                  clocks);
     }
     fs_passthrough_log_line(line);
+#endif
 }
 
 static int packet_queue_get_or_buffering(FFPlayer *ffp, PacketQueue *q, AVPacket *pkt, int *serial, int *finished)
@@ -699,7 +706,6 @@ static void fs_ac3_publish(FFPlayer *ffp)
     VideoState *is;
     const char *source = "startup";
     double presented;
-    char line[384];
     if (!ffp || !ffp->is || !ffp->aac_ac3_on)
         return;
     is = ffp->is;
@@ -719,40 +725,13 @@ static void fs_ac3_publish(FFPlayer *ffp)
         return;
     set_clock_at(&is->audclk, presented, is->audio_clock_serial, av_gettime_relative() / 1000000.0);
     sync_clock_to_slave(&is->extclk, &is->audclk);
-    if (clock->accepted >= 1536 && ((clock->accepted / 1536) % 128) == 0) {
-        snprintf(line, sizeof(line),
-                 "aac-ac3 clock source=%s reason=%s head_valid=%d head_raw=%u ts_status=%d "
-                 "ts_frame=%lld ts_nano=%lld accepted=%lld played=%lld queued_bound=%lld cap=%d "
-                 "cap_frames=%lld cap_valid=%d presented_ms=%lld serial=%d paused=%d speed=%.3f",
-                 source, clock->reason, clock->head_valid, clock->head_raw, clock->ts_status,
-                 (long long)clock->ts_frame, (long long)clock->ts_nano,
-                 (long long)clock->accepted, (long long)clock->published,
-                 (long long)fs_aac_ac3_clock_queued_bytes(clock), clock->cap_bytes,
-                 (long long)clock->cap_frames_raw, clock->cap_frames_valid,
-                 (long long)(presented * 1000.0), is->audio_clock_serial, is->paused,
-                 is->audclk.speed);
-        fs_passthrough_log_line(line);
-    }
 }
 
 void fs_ac3_note_display(void *player, double frame_pts)
 {
-    FFPlayer *ffp = player;
-    VideoState *is;
-    int64_t now;
-    char line[192];
-    if (!ffp || !ffp->aac_ac3_on || !ffp->is || isnan(frame_pts))
-        return;
-    is = ffp->is;
-    now = av_gettime_relative();
-    if (ffp->aac_disp_log_us != 0 && now - ffp->aac_disp_log_us < 5000000)
-        return;
-    ffp->aac_disp_log_us = now;
-    snprintf(line, sizeof(line),
-             "aac-ac3 display frame_pts_ms=%lld aud_ms=%lld render=scheduled-buffer",
-             (long long)(frame_pts * 1000.0),
-             (long long)(isnan(get_clock(&is->audclk)) ? -1 : get_clock(&is->audclk) * 1000.0));
-    fs_passthrough_log_line(line);
+    /* Periodic picture/clock lines are off during playback. */
+    (void) player;
+    (void) frame_pts;
 }
 
 void fs_ac3_client_on_written(void *player, int bytes, int head, int head_valid,
@@ -799,10 +778,6 @@ void fs_iec_audclk_on_write(void *player, int written,
     long long anchor_ms;
     const char *source = "uncalibrated-iec";
     double presented;
-    double aud;
-    double vid;
-    int64_t now_us;
-    char line[320];
     if (!fs_diag_iec_on(ffp) || !ffp->is)
         return;
     is = ffp->is;
@@ -834,23 +809,6 @@ void fs_iec_audclk_on_write(void *player, int written,
     is->audclk.paused = is->paused ? 1 : 0;
     ffp->iec_clock_write_us = fs_diag_mono_us();
     ffp->iec_clock_set = 1;
-    now_us = av_gettime_relative();
-    if (clock && (ffp->iec_ts_log_us == 0 || now_us - ffp->iec_ts_log_us >= 1000000)) {
-        ffp->iec_ts_log_us = now_us;
-        aud = get_clock(&is->audclk);
-        vid = get_clock(&is->vidclk);
-        snprintf(line, sizeof(line),
-                 "iec clock source=%s status=%d ts_frame=%lld ts_nano=%lld rate_hz=%.0f "
-                 "accepted=%lld played=%lld presented_ms=%lld vid_ms=%lld diff_ms=%lld",
-                 source, clock->ts_status,
-                 (long long)clock->ts_frame, (long long)clock->ts_nano, clock->rate_hz,
-                 (long long)(clock->bursts * 6144),
-                 (long long)(clock->calibrated ? clock->unwrap : -1),
-                 (long long)(presented * 1000.0),
-                 (long long)(isnan(vid) ? -1 : vid * 1000.0),
-                 (long long)((isnan(vid) || isnan(aud)) ? -1 : (vid - aud) * 1000.0));
-        fs_passthrough_log_line(line);
-    }
 }
 
 static void fs_iec_hold_drained_clock(FFPlayer *ffp)
@@ -5934,7 +5892,7 @@ static int read_thread(void *arg)
     for (;;) {
         if (is->abort_request)
             break;
-        fs_diag_maybe_second(ffp);
+        /* Per-second av-sync snapshots are off. They used to run on this thread. */
 #if CONFIG_RTSP_DEMUXER || CONFIG_MMSH_PROTOCOL
         if (is->paused &&
                 (!strcmp(ic->iformat->name, "rtsp") ||
@@ -6161,7 +6119,7 @@ static int read_thread(void *arg)
                             ffp->diag_byte_cap_n++;
                             ffp->diag_byte_cap_span_ms += ffp->diag_sleep.closed_span_ms;
                         } else {
-                            fs_passthrough_log_line_buffered(line);
+                            (void) line;
                         }
                     }
                 }
@@ -6184,7 +6142,7 @@ static int read_thread(void *arg)
                     ffp->diag_byte_cap_n++;
                     ffp->diag_byte_cap_span_ms += ffp->diag_sleep.closed_span_ms;
                 } else {
-                    fs_passthrough_log_line_buffered(line);
+                    (void) line;
                 }
             }
         }
@@ -6245,10 +6203,9 @@ static int read_thread(void *arg)
                         else
                             stream = "other";
                     }
-                    if (fs_diag_format_read(line, (int) sizeof(line), ffp->diag_session,
+                    (void) fs_diag_format_read(line, (int) sizeof(line), ffp->diag_session,
                                             fs_diag_session_ms(fs_diag_mono_us()),
-                                            dur, ret, stream, bytes))
-                        fs_passthrough_log_line_buffered(line);
+                                            dur, ret, stream, bytes);
                 }
             }
         }
@@ -6508,9 +6465,8 @@ static int read_thread(void *arg)
  fail:
     {
         char line[640];
-        if (fs_diag_sleep_close(&ffp->diag_sleep, ffp->diag_session, ffp->diag_epoch_us,
-                                fs_diag_mono_us(), line, (int) sizeof(line)))
-            fs_passthrough_log_line_buffered(line);
+        (void) fs_diag_sleep_close(&ffp->diag_sleep, ffp->diag_session, ffp->diag_epoch_us,
+                                fs_diag_mono_us(), line, (int) sizeof(line));
         fs_passthrough_log_sync();
     }
     if (ic && !is->ic)

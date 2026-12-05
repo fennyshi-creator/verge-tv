@@ -469,7 +469,8 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
                     pd = (int)buffer[10] | ((int)buffer[11] << 8);
                 }
                 opaque->write_n++;
-                sample = opaque->write_n <= 2 || (opaque->write_n % 128) == 0;
+                /* Steady write traces are off. Failures below still log. */
+                sample = 0;
                 {
                     int64_t begin_us = fs_diag_mono_us();
                     long long ss_gap = -1;
