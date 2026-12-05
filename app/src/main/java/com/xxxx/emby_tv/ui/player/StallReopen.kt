@@ -1,10 +1,19 @@
 package com.xxxx.emby_tv.ui.player
 
+/** Elapsed time since seekTo, until the displayed-frame count changes. */
+data class SeekPictureWait(
+    val waiting: Boolean,
+    val elapsedMs: Long,
+)
+
 /**
  * A frozen playback clock is not enough to tear the player down while
- * the display is still receiving frames.
+ * the display is still receiving frames. Mid-play freezes and a seek
+ * that never shows a new picture both wait [WAIT_MS] before one reopen.
  */
 object StallReopen {
+    const val WAIT_MS = 6_000L
+
     fun shouldReopen(
         clockAdvanced: Boolean,
         framesAdvanced: Boolean,
@@ -12,4 +21,16 @@ object StallReopen {
         retriesRemaining: Boolean,
         waitingForData: Boolean = false,
     ): Boolean = !waitingForData && stalledLongEnough && retriesRemaining && !clockAdvanced && !framesAdvanced
+
+    /** After a seek, reopen only when 6 seconds pass with no new picture. */
+    fun seekWaitReopens(
+        elapsedMs: Long,
+        newPicture: Boolean,
+        retriesRemaining: Boolean,
+        playRequested: Boolean,
+        userPaused: Boolean,
+    ): Boolean {
+        if (!playRequested || userPaused || newPicture) return false
+        return elapsedMs >= WAIT_MS && retriesRemaining
+    }
 }

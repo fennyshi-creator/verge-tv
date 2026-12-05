@@ -77,6 +77,8 @@ class FsPlayback(private val appContext: Context) {
     @Volatile private var surface: Surface? = null
     @Volatile private var released = false
     @Volatile private var seekInFlight = false
+    @Volatile private var seekPictureSince = 0L
+    @Volatile private var seekPictureBaseline = -1L
     @Volatile private var subtitleResolved = true
     private val gate = Any()
 
@@ -117,6 +119,31 @@ class FsPlayback(private val appContext: Context) {
     /** True from seekTo until the player reports the seek finished. */
     val seeking: Boolean
         get() = seekInFlight
+
+    /**
+     * Still waiting for the first picture after [seekTo]. Survives
+     * SEEK_COMPLETE, which can report ready before that picture exists.
+     * A changed frame count ends the wait.
+     */
+    fun seekPictureWait(displayedFrames: Long, nowMs: Long): SeekPictureWait {
+        val since = seekPictureSince
+        if (since == 0L) return SeekPictureWait(waiting = false, elapsedMs = 0L)
+        val baseline = seekPictureBaseline
+        if (baseline >= 0L && displayedFrames != baseline) {
+            seekPictureSince = 0L
+            seekPictureBaseline = -1L
+            return SeekPictureWait(waiting = false, elapsedMs = 0L)
+        }
+        return SeekPictureWait(
+            waiting = true,
+            elapsedMs = (nowMs - since).coerceAtLeast(0L),
+        )
+    }
+
+    fun clearSeekPictureWait() {
+        seekPictureSince = 0L
+        seekPictureBaseline = -1L
+    }
 
     val isPlaying: Boolean
         get() = try {
@@ -320,6 +347,8 @@ class FsPlayback(private val appContext: Context) {
 
     fun seekTo(positionMs: Long) {
         val target = positionMs.coerceAtLeast(0L)
+        seekPictureBaseline = displayedFrameCount()
+        seekPictureSince = System.currentTimeMillis()
         onEngine {
             if (released) return@onEngine
             seekInFlight = true

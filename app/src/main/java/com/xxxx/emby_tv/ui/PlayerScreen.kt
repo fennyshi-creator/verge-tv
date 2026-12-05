@@ -1540,37 +1540,61 @@ fun PlayerScreen(
         }
     }
 
-    // Play was requested and the clock is not moving. Reopen once; a second
-    // stall waits until the position actually advances before trying again.
+    // Play was requested and nothing is moving. After a seek, wait for the
+    // first new picture, up to 6 seconds. Mid-play freezes use the same
+    // 6 seconds. Reopen once; a second stall waits until the position advances.
     LaunchedEffect(player) {
         var lastPos = player.currentPosition
         var lastFrames = player.displayedFrameCount()
         var stillSince = 0L
         var retries = 0
-        var armed = false
         while (isActive) {
             delay(500)
             if (player.isReleased) break
-            val waiting = player.seeking || player.playbackState == FsPlayback.STATE_BUFFERING
-            if (!player.playWhenReady || userPaused || seekFeedback || waiting) {
+            val now = System.currentTimeMillis()
+            val frames = player.displayedFrameCount()
+            val seekWait = player.seekPictureWait(frames, now)
+            if (!player.playWhenReady || userPaused) {
                 lastPos = player.currentPosition
-                lastFrames = player.displayedFrameCount()
+                lastFrames = frames
                 stillSince = 0L
-                if (waiting) armed = false
+                continue
+            }
+            if (seekWait.waiting) {
+                lastPos = player.currentPosition
+                lastFrames = frames
+                stillSince = 0L
+                if (com.xxxx.emby_tv.ui.player.StallReopen.seekWaitReopens(
+                        elapsedMs = seekWait.elapsedMs,
+                        newPicture = false,
+                        retriesRemaining = retries < FsPlayback.STALL_REOPEN_LIMIT,
+                        playRequested = true,
+                        userPaused = false,
+                    )
+                ) {
+                    retries++
+                    val pos = player.currentPosition
+                    Log.w("PlayerScreen", "seek produced no picture at $pos, reopening once")
+                    player.clearSeekPictureWait()
+                    player.reopen(pos)
+                    stillSince = now
+                }
+                continue
+            }
+            val waiting = player.seeking ||
+                player.playbackState == FsPlayback.STATE_BUFFERING ||
+                seekFeedback
+            if (waiting) {
+                lastPos = player.currentPosition
+                lastFrames = frames
+                stillSince = 0L
                 continue
             }
             val pos = player.currentPosition
-            val frames = player.displayedFrameCount()
-            val now = System.currentTimeMillis()
             val clockAdvanced = pos != lastPos
             val framesAdvanced = frames != lastFrames
             lastPos = pos
             lastFrames = frames
-            if (!armed) {
-                if (clockAdvanced || framesAdvanced) armed = true
-                stillSince = 0L
-                continue
-            }
             if (clockAdvanced || framesAdvanced) {
                 stillSince = 0L
                 if (clockAdvanced) retries = 0
@@ -1585,7 +1609,7 @@ fun PlayerScreen(
             if (com.xxxx.emby_tv.ui.player.StallReopen.shouldReopen(
                     clockAdvanced = false,
                     framesAdvanced = false,
-                    stalledLongEnough = now - stillSince >= 2_500L,
+                    stalledLongEnough = now - stillSince >= com.xxxx.emby_tv.ui.player.StallReopen.WAIT_MS,
                     retriesRemaining = retries < FsPlayback.STALL_REOPEN_LIMIT,
                     waitingForData = false,
                 )

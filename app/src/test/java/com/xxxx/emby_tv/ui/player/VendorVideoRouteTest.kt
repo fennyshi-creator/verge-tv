@@ -23,6 +23,8 @@ class VendorVideoRouteTest {
 
     @Test
     fun otherDevicesStayOnVulkan() {
+        assertFalse(VendorVideoRoute.wantsGles("mt5891", "mt5891", "Sony", "BRAVIA"))
+        assertFalse(VendorVideoRoute.wantsGles("mt58915", "mt58915", "Sony", "BRAVIA"))
         assertFalse(VendorVideoRoute.wantsGles("qcom", "msm8998", "Sony", "Pixel"))
         assertFalse(VendorVideoRoute.wantsGles(null, null, null, null))
         assertFalse(VendorVideoRoute.wantsGles("dune", "box", "Generic"))
