@@ -40,6 +40,88 @@ static inline int fs_seek_resumes_after_flush(int pause_req)
     return pause_req ? 0 : 1;
 }
 
+/* 1 user, 2 seek, 3 buffering. Anything else is lifecycle. */
+static inline const char *fs_pause_reason_name(int origin)
+{
+    switch (origin) {
+    case 1: return "user";
+    case 2: return "seek";
+    case 3: return "buffering";
+    default: return "lifecycle";
+    }
+}
+
+/* A frozen clock during seek or buffering is not a dead player. */
+static inline int fs_stall_reopens(int waiting_for_data, int stalled, int retries_left)
+{
+    if (waiting_for_data)
+        return 0;
+    return stalled && retries_left;
+}
+
+/* Empty buffer-indicator queue. PCM and AAC-to-AC-3 enter the existing
+ * buffering state (picture pauses, the upper layer is told). IEC does
+ * not: its track must keep running. The aac flag is part of the call so
+ * the decision stays next to the output that used to skip buffering. */
+static inline int fs_underrun_starts_buffering(int passthrough, int aac_ac3)
+{
+    (void) aac_ac3;
+    return passthrough ? 0 : 1;
+}
+
+/* 1.0.33: any encoded output, including AAC-to-AC-3, holds the device
+ * while paused or buffering. PCM holds it only for a user pause. */
+static inline int fs_pause_holds_device(int device_pause, int encoded, int iec)
+{
+    (void) iec;
+    return device_pause || encoded;
+}
+
+/* 1.0.33 ends seek buffering on the packet water mark. It does not wait
+ * for the new picture. */
+static inline int fs_seek_buffering_waits_for_picture(int after_seek_frame, int has_video)
+{
+    (void) after_seek_frame;
+    (void) has_video;
+    return 0;
+}
+
+/* After an AAC-to-AC-3 seek, hold that device until the new picture is
+ * displayed. IEC and PCM are not held by this. */
+static inline int fs_seek_quiet_holds(int quiet, int encoded, int iec)
+{
+    return quiet && encoded && !iec;
+}
+
+/* 1 = the audio clock may leave the seek target. It stays parked until
+ * the new picture has been displayed, and while the user is paused. */
+static inline int fs_seek_audio_clock_runs(int picture_shown, int user_paused)
+{
+    if (user_paused)
+        return 0;
+    return picture_shown ? 1 : 0;
+}
+
+/* 1 while an AAC-to-AC-3 seek is waiting for its new picture. */
+int fs_aac_seek_quiet(void *player);
+
+/* IEC and AAC-to-AC-3 park both clocks on the seek target. PCM leaves
+ * them for the next decoded sample, which is the normal ffplay path. */
+static inline int fs_seek_parks_both_clocks(int passthrough, int aac_ac3)
+{
+    return passthrough || aac_ac3;
+}
+
+/* Before the picture, or while the user is paused, the clock stays on
+ * the parked target. It does not follow the running output clock. */
+static inline double fs_clock_until_picture(double parked, double running,
+                                            int picture_ready, int user_paused)
+{
+    if (!fs_seek_audio_clock_runs(picture_ready, user_paused))
+        return parked;
+    return running;
+}
+
 /* How long close waits for the audio thread after abort, before a
  * last-resort stop/release. Shorter than the 12s Java gate. */
 static inline int fs_close_wait_ms(void)

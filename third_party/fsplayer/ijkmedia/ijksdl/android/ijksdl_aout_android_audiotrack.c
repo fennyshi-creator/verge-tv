@@ -87,6 +87,7 @@ typedef struct SDL_Aout_Opaque {
     int pcm_seek_pause_logged;
     int device_pause;
     int device_held;
+    int pause_origin;
     int played;
     int encoded_stop;
     int callback_noted;
@@ -213,6 +214,10 @@ static void aout_encoded_pause_flush_play(JNIEnv *env, SDL_Aout *aout)
         SDL_Android_AudioTrack_play(env, opaque->atrack);
         opaque->played = 1;
         opaque->device_held = 0;
+    } else {
+        /* The track is paused. The resume path must play() or writes stop. */
+        opaque->played = 0;
+        opaque->device_held = 1;
     }
     SDL_Android_AudioTrack_log(env, resume
         ? "audio seek-apply action=encoded-pause-flush-play"
@@ -329,25 +334,47 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
 
     while (!opaque->abort_request) {
         SDL_LockMutex(opaque->wakeup_mutex);
-        if (!opaque->abort_request && opaque->pause_on) {
-            int hold_device = opaque->encoded || opaque->device_pause;
+        {
+            int iec = opaque->spec.format == AUDIO_IEC61937
+                || opaque->spec.format == AUDIO_IEC61937_PCM;
+            int seek_quiet = fs_seek_quiet_holds(
+                fs_aac_seek_quiet(opaque->spec.userdata), opaque->encoded, iec);
+            if (!opaque->abort_request && (opaque->pause_on || seek_quiet)) {
+            /* 1.0.33 holds every encoded device, including AAC-to-AC-3.
+             * A seek also holds AAC-to-AC-3 until the new picture is shown. */
+            int hold_device = fs_pause_holds_device(opaque->device_pause, opaque->encoded, iec)
+                || seek_quiet;
             int feed_logged = 0;
+            const char *who = seek_quiet && !opaque->pause_on
+                ? "seek" : fs_pause_reason_name(opaque->pause_origin);
+            char line[160];
             if (hold_device && !opaque->device_held) {
                 SDL_Android_AudioTrack_pause(env, atrack);
                 opaque->device_held = 1;
-                SDL_Android_AudioTrack_log(env, opaque->encoded
-                    ? "audio pause device reason=encoded" : "audio pause device reason=user");
-            } else if (!hold_device && opaque->played && !feed_logged) {
-                SDL_Android_AudioTrack_log(env, "audio pause feed-only reason=buffer-or-seek");
+                snprintf(line, sizeof(line), "audio pause device reason=%s", who);
+                SDL_Android_AudioTrack_log(env, line);
+            } else if (!hold_device && !feed_logged) {
+                snprintf(line, sizeof(line), "audio pause feed-only reason=%s", who);
+                SDL_Android_AudioTrack_log(env, line);
                 feed_logged = 1;
             }
-            while (!opaque->abort_request && opaque->pause_on) {
-                hold_device = opaque->encoded || opaque->device_pause;
+            while (!opaque->abort_request && (opaque->pause_on || seek_quiet)) {
+                iec = opaque->spec.format == AUDIO_IEC61937
+                    || opaque->spec.format == AUDIO_IEC61937_PCM;
+                seek_quiet = fs_seek_quiet_holds(
+                    fs_aac_seek_quiet(opaque->spec.userdata), opaque->encoded, iec);
+                hold_device = fs_pause_holds_device(opaque->device_pause, opaque->encoded, iec)
+                    || seek_quiet;
                 if (hold_device && !opaque->device_held) {
                     SDL_Android_AudioTrack_pause(env, atrack);
                     opaque->device_held = 1;
-                    SDL_Android_AudioTrack_log(env, "audio pause device reason=user");
+                    snprintf(line, sizeof(line), "audio pause device reason=%s",
+                             seek_quiet && !opaque->pause_on
+                                 ? "seek" : fs_pause_reason_name(opaque->pause_origin));
+                    SDL_Android_AudioTrack_log(env, line);
                 }
+                if (!opaque->pause_on && !seek_quiet)
+                    break;
                 SDL_CondWaitTimeout(opaque->wakeup_cond, opaque->wakeup_mutex, 200);
             }
             if (!opaque->abort_request && !opaque->pause_on) {
@@ -361,6 +388,7 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
                 } else {
                     SDL_Android_AudioTrack_log(env, "audio feed resume track-kept");
                 }
+            }
             }
         }
         if (opaque->need_flush && !opaque->abort_request)
@@ -441,7 +469,8 @@ static int aout_thread_n(JNIEnv *env, SDL_Aout *aout)
                     pd = (int)buffer[10] | ((int)buffer[11] << 8);
                 }
                 opaque->write_n++;
-                sample = opaque->write_n <= 4 || (opaque->write_n % 32) == 0;
+                /* Steady write traces are off. Failures below still log. */
+                sample = 0;
                 {
                     int64_t begin_us = fs_diag_mono_us();
                     long long ss_gap = -1;
@@ -716,6 +745,20 @@ static void aout_set_device_pause(SDL_Aout *aout, int pause_on)
     SDL_UnlockMutex(opaque->wakeup_mutex);
 }
 
+static void aout_wake(SDL_Aout *aout)
+{
+    SDL_Aout_Opaque *opaque = aout->opaque;
+    SDL_LockMutex(opaque->wakeup_mutex);
+    SDL_CondSignal(opaque->wakeup_cond);
+    SDL_UnlockMutex(opaque->wakeup_mutex);
+}
+
+static void aout_note_pause_origin(SDL_Aout *aout, int origin)
+{
+    SDL_Aout_Opaque *opaque = aout->opaque;
+    opaque->pause_origin = origin;
+}
+
 static void aout_flush_audio(SDL_Aout *aout)
 {
     SDL_Aout_Opaque *opaque = aout->opaque;
@@ -887,6 +930,8 @@ SDL_Aout *SDL_AoutAndroid_CreateForAudioTrack()
     aout->open_audio   = aout_open_audio;
     aout->pause_audio  = aout_pause_audio;
     aout->set_device_pause = aout_set_device_pause;
+    aout->func_note_pause_origin = aout_note_pause_origin;
+    aout->func_wake = aout_wake;
     aout->flush_audio  = aout_flush_audio;
     aout->set_volume   = aout_set_volume;
     aout->close_audio  = aout_close_audio;

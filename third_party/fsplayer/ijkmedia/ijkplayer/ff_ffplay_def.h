@@ -613,6 +613,8 @@ typedef struct FFPlayer {
     /* Compatible decode: open 2-channel PCM and do not start a compressed track. */
     int pcm_downmix_stereo;
     int aac_ac3_on;
+    /* AAC-to-AC-3 seek: hold the device and the clock until the new picture is shown. */
+    int aac_seek_quiet;
     int aac_ac3_failed;
     int aac_ac3_reset_req;
     int aac_ac3_serial;
@@ -646,6 +648,23 @@ typedef struct FFPlayer {
     int iec_passthrough_refused;
     int diag_shown;
     int64_t diag_shown_pts_ms;
+    int diag_frame_w;
+    int diag_frame_h;
+    int diag_disp_w;
+    int diag_disp_h;
+    int64_t diag_interval_ms;
+    int64_t diag_pts_delta_ms;
+    int diag_interval_replaced;
+    int diag_interval_from_prev;
+    int diag_drop_late;
+    int64_t diag_flush_us;
+    int diag_flush_serial;
+    int diag_flush_hw;
+    int diag_flush_out;
+    int diag_flush_stale;
+    int diag_flush_out_closed;
+    int diag_flush_picture_logged;
+    int64_t diag_seek_target_ms;
     int diag_byte_cap_n;
     int64_t diag_byte_cap_span_ms;
     FsDiagSleep diag_sleep;
@@ -799,6 +818,7 @@ inline static void ffp_reset_internal(FFPlayer *ffp)
     ffp->first_video_frame_rendered = 0;
     ffp->sync_av_start          = 1;
     ffp->enable_accurate_seek   = 0;
+    ffp->aac_seek_quiet         = 0;
     ffp->accurate_seek_timeout  = MAX_ACCURATE_SEEK_TIMEOUT;
 
     ffp->playable_duration_ms           = 0;
@@ -842,6 +862,23 @@ inline static void ffp_reset_internal(FFPlayer *ffp)
     ffp->iec_passthrough_refused        = 0;
     ffp->diag_shown                     = 0;
     ffp->diag_shown_pts_ms              = 0;
+    ffp->diag_frame_w                   = 0;
+    ffp->diag_frame_h                   = 0;
+    ffp->diag_disp_w                    = 0;
+    ffp->diag_disp_h                    = 0;
+    ffp->diag_interval_ms               = -1;
+    ffp->diag_pts_delta_ms              = -1;
+    ffp->diag_interval_replaced         = 0;
+    ffp->diag_interval_from_prev        = 0;
+    ffp->diag_drop_late                 = 0;
+    ffp->diag_flush_us                  = 0;
+    ffp->diag_flush_serial              = 0;
+    ffp->diag_flush_hw                  = 0;
+    ffp->diag_flush_out                 = 0;
+    ffp->diag_flush_stale               = 0;
+    ffp->diag_flush_out_closed          = 1;
+    ffp->diag_flush_picture_logged      = 1;
+    ffp->diag_seek_target_ms            = -1;
     ffp->diag_byte_cap_n                = 0;
     ffp->diag_byte_cap_span_ms          = 0;
     fs_diag_sleep_reset(&ffp->diag_sleep);

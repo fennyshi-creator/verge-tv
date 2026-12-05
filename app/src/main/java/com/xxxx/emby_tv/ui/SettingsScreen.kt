@@ -151,12 +151,14 @@ fun SettingsScreen(
                     subtitlePad = if (subtitlePad >= 80f) 16f else subtitlePad + 8f
                     prefs.subtitleBottomPadding = subtitlePad
                 }
-                "服务器" -> HomeText(
-                    if (server.isBlank()) "未登录" else server,
-                    16.sp,
-                    Color.White,
-                    modifier = Modifier.padding(top = 18.dp),
-                )
+                "服务器" -> {
+                    HomeText(
+                        if (server.isBlank()) "未登录" else server,
+                        16.sp,
+                        Color.White,
+                        modifier = Modifier.padding(top = 18.dp),
+                    )
+                }
                 "代理" -> SettingLine("使用代理", if (proxyOn) "开" else "关") {
                     proxyOn = !proxyOn
                     prefs.proxyEnabled = proxyOn

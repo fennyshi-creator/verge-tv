@@ -133,6 +133,7 @@ static int mc_init(FSGLESRenderer *r)
     return 1;
 fail:
     LOGE("MediaCodec OES initialization failed; software decode remains available");
+    oes_fail(r, "init");
     mc_cleanup(r);
     return 0;
 }
@@ -149,6 +150,7 @@ static int mc_upload(FSGLESRenderer *r, const AVFrame *f)
          f->colorspace == AVCOL_SPC_BT2020_CL || f->color_trc == AVCOL_TRC_SMPTE2084 ||
          f->color_trc == AVCOL_TRC_ARIB_STD_B67)) {
         LOGE("MediaCodec OES rejects HDR/BT2020; select software decode before codec open");
+        oes_fail(r, "hdr-reject");
         r->mc_failed = 1;
         return -1;
     }
@@ -167,6 +169,7 @@ static int mc_upload(FSGLESRenderer *r, const AVFrame *f)
     AVMediaCodecBuffer *buffer = (AVMediaCodecBuffer *)f->data[3];
     if (av_mediacodec_release_buffer(buffer, 1) < 0) {
         LOGE("MediaCodec render release failed");
+        oes_fail(r, "release");
         r->mc_failed = 1;
         return -1;
     }
@@ -174,6 +177,7 @@ static int mc_upload(FSGLESRenderer *r, const AVFrame *f)
                                               r->mc_matrix, (jint)500);
     if (mc_exception(env, "latch") || !ready) {
         LOGE("MediaCodec frame wait/update failed (500ms); renderer needs recreation");
+        oes_fail(r, "update");
         /* Do not issue another release against a queued/stale callback or wait
          * again on a paused redisplay. Report failure rather than false success. */
         r->mc_failed = 1;
@@ -182,11 +186,13 @@ static int mc_upload(FSGLESRenderer *r, const AVFrame *f)
     (*env)->GetFloatArrayRegion(env, r->mc_matrix, 0, 16, r->tex_matrix);
     if (mc_exception(env, "transform matrix") || glGetError() != GL_NO_ERROR) {
         LOGE("MediaCodec update GL/matrix failure");
+        oes_fail(r, "matrix");
         r->mc_failed = 1;
         return -1;
     }
     for (int i = 0; i < 16; i++) {
         if (!isfinite(r->tex_matrix[i])) {
+            oes_fail(r, "matrix");
             r->mc_failed = 1;
             return -1;
         }
