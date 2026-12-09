@@ -16,7 +16,8 @@
  */
 static int g_vulkan_failed = 0;
 
-/* Chip id bounded by non-alphanumeric, so mt58915 does not match mt5891. */
+/* Chip id bounded by non-alphanumeric, so mt58915 does not match mt5891
+ * and mt86965 does not match mt8696. */
 static int has_bounded_ci(const char *haystack, const char *needle)
 {
     size_t needle_len;
@@ -47,7 +48,8 @@ static int has_bounded_ci(const char *haystack, const char *needle)
 
 static int text_has_old_chip(const char *value)
 {
-    return has_bounded_ci(value, "mt5891");
+    return has_bounded_ci(value, "mt5891")
+        || has_bounded_ci(value, "mt8696");
 }
 
 int verge_vulkan_fallback_failed(void)
