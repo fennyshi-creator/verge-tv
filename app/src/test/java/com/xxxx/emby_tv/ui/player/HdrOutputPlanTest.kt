@@ -71,6 +71,57 @@ class HdrOutputPlanTest {
     }
 
     @Test
+    fun cropped2072UsesHardwareOes() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = false,
+            sourceHdr = true,
+            vendorGles = true,
+            api = 28,
+            hardwareRequestAvailable = false,
+            frameWidth = 3840,
+            frameHeight = 2072,
+            pq = true,
+            chromaTopLeft = true,
+        )
+        assertEquals(HdrVisibility.OES, choice.mode)
+        assertFalse(choice.windowSurface)
+        assertFalse(choice.softwareVideo)
+    }
+
+    @Test
+    fun height2071StaysOnTheWindow() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = false,
+            sourceHdr = true,
+            vendorGles = true,
+            api = 28,
+            hardwareRequestAvailable = false,
+            frameWidth = 3840,
+            frameHeight = 2071,
+            pq = true,
+            chromaTopLeft = true,
+        )
+        assertTrue(choice.windowSurface)
+        assertFalse(choice.softwareVideo)
+    }
+
+    @Test
+    fun cropped2072WithoutPqStaysOnTheWindow() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = false,
+            sourceHdr = true,
+            vendorGles = true,
+            api = 28,
+            hardwareRequestAvailable = false,
+            frameWidth = 3840,
+            frameHeight = 2072,
+            pq = false,
+            chromaTopLeft = true,
+        )
+        assertTrue(choice.windowSurface)
+    }
+
+    @Test
     fun trialClipStaysOnTheHardwareWindow() {
         val choice = HdrOutputPlan.choose(
             manualOn = false,

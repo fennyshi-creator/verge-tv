@@ -4,8 +4,8 @@ package com.xxxx.emby_tv.ui.player
  * HDR-SDR off stays on hardware decode. On a non-GLES device, mapping on
  * prefers the API 31 color-transfer request and otherwise the shader.
  * GLES does not use that shader: software tonemap stutters and stayed black.
- * A 2160p PQ top-left frame with no static metadata uses hardware OES instead
- * of the window surface, with the switch on or off.
+ * A 3840-wide PQ top-left frame at least 2072 tall, with no static metadata,
+ * uses hardware OES instead of the window surface, with the switch on or off.
  */
 object HdrOutputPlan {
     data class Choice(

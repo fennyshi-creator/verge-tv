@@ -30,7 +30,7 @@ void fs_gles_renderer_set_background_blur(FSGLESRenderer *r, int iterations, flo
 void fs_gles_renderer_set_allow_hdr_display(FSGLESRenderer *r, int allow);
 /* 1: MediaCodec draws the Android window. The OES texture stays for SDR. */
 void fs_gles_renderer_set_hdr_window_output(FSGLESRenderer *r, int enable);
-/* 1: a 2160p PQ top-left frame with no static metadata may be sampled from OES. */
+/* 1: a 3840-wide PQ top-left frame at least 2072 tall, with no static metadata, may be sampled from OES. */
 void fs_gles_renderer_set_allow_pq_oes(FSGLESRenderer *r, int enable);
 int fs_gles_renderer_is_hdr_content(FSGLESRenderer *r);
 int fs_gles_renderer_is_hdr_display_active(FSGLESRenderer *r);

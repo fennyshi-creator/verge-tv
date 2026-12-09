@@ -6,7 +6,8 @@ int fs_hdr_gles_hardware_oes(int width, int height, int pq, int chroma_top_left,
 {
     if (!pq || !chroma_top_left)
         return 0;
-    if (width < 3840 || height < 2160)
+    /* Cropped 4K (2072) and the padded coded height above it. 2071 stays out. */
+    if (width < 3840 || height < 2072)
         return 0;
     if (has_mastering_display)
         return 0;

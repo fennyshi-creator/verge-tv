@@ -35,6 +35,20 @@ int main(void)
                fs_hdr_gles_hardware_oes(3840, 2160, 1, 1, 0, 1000, 400), 0);
     expect_int("zero cll is not metadata",
                fs_hdr_gles_hardware_oes(3840, 2160, 1, 1, 0, 0, 0), 1);
+    expect_int("cropped 2072 pq topleft",
+               fs_hdr_gles_hardware_oes(3840, 2072, 1, 1, 0, 0, 0), 1);
+    expect_int("padded 2080 still included",
+               fs_hdr_gles_hardware_oes(3840, 2080, 1, 1, 0, 0, 0), 1);
+    expect_int("2071 stays off",
+               fs_hdr_gles_hardware_oes(3840, 2071, 1, 1, 0, 0, 0), 0);
+    expect_int("2072 without pq stays off",
+               fs_hdr_gles_hardware_oes(3840, 2072, 0, 1, 0, 0, 0), 0);
+    expect_int("2072 without topleft stays off",
+               fs_hdr_gles_hardware_oes(3840, 2072, 1, 0, 0, 0, 0), 0);
+    expect_int("2072 with mastering stays off",
+               fs_hdr_gles_hardware_oes(3840, 2072, 1, 1, 1, 0, 0), 0);
+    expect_int("2072 with cll stays off",
+               fs_hdr_gles_hardware_oes(3840, 2072, 1, 1, 0, 1000, 400), 0);
     if (failures) {
         fprintf(stderr, "%d failed\n", failures);
         return 1;

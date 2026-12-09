@@ -142,9 +142,9 @@ static int mc_upload(FSGLESRenderer *r, const AVFrame *f)
     if (!r->mc_surface || r->mc_failed || !f->data[3])
         return -1;
     /* SurfaceTexture does not tone-map. Other HDR stays rejected so it keeps
-     * the window surface. The one 2160p PQ top-left encode with no static
-     * metadata is allowed through: the window is black, and a gray picture
-     * from this hardware path is the one that shows. */
+     * the window surface. A 3840-wide PQ top-left encode at least 2072 tall,
+     * with no static metadata, is allowed through: the window is black, and a
+     * gray picture from this hardware path is the one that shows. */
     if (!r->allow_pq_oes &&
         (f->color_primaries == AVCOL_PRI_BT2020 || f->colorspace == AVCOL_SPC_BT2020_NCL ||
          f->colorspace == AVCOL_SPC_BT2020_CL || f->color_trc == AVCOL_TRC_SMPTE2084 ||

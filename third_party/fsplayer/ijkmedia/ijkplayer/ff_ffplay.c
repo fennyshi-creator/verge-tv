@@ -4776,8 +4776,10 @@ static int ffp_android_mediacodec_wanted(FFPlayer *ffp, enum AVCodecID id)
 }
 
 /*
- * 2160p PQ, chroma top-left, no HDR10 static metadata. The GLES window is
- * black on an SDR display. Keep MediaCodec and sample OES. Color may be gray.
+ * 4K PQ, chroma top-left, no HDR10 static metadata. Height is codecpar
+ * height: the cropped picture (2072 for this encode) or a taller padded
+ * coded height. The GLES window is black on an SDR display. Keep MediaCodec
+ * and sample OES. Color may be gray.
  */
 static void fs_hdr_apply_gles_oes(FFPlayer *ffp, const AVCodecContext *avctx, const AVStream *st)
 {
