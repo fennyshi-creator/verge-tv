@@ -71,6 +71,40 @@ class HdrOutputPlanTest {
     }
 
     @Test
+    fun decisionLineNamesEachFailedConditionAndDoesNotChangeTheResult() {
+        val line = HdrVisibility.decisionLine(
+            vendorGles = false,
+            width = 0,
+            height = 0,
+            pq = false,
+            chromaTopLeft = false,
+            hasMasteringDisplay = false,
+            streamWidth = 3840,
+            streamHeight = 2072,
+            streamTransfer = "smpte2084",
+            streamPrimaries = "bt2020",
+            streamColorspace = "bt2020nc",
+        )
+        assertTrue(line.startsWith("hdr-output plan result=fail "))
+        assertTrue(line.contains("failed=vendor-gles,pq,chroma-top-left,width,height"))
+        assertTrue(line.contains("streamW=3840 streamH=2072 streamTrc=smpte2084"))
+        assertFalse(HdrVisibility.hardwareOes(false, 0, 0, false, false, false))
+        val pass = HdrVisibility.decisionLine(
+            vendorGles = true,
+            width = 3840,
+            height = 2072,
+            pq = true,
+            chromaTopLeft = true,
+            hasMasteringDisplay = false,
+        )
+        assertTrue(pass.contains("result=pass"))
+        assertTrue(pass.contains("trc=smpte2084"))
+        assertTrue(pass.contains("chroma=topleft"))
+        assertTrue(pass.contains("failed=none"))
+        assertTrue(HdrVisibility.hardwareOes(true, 3840, 2072, true, true, false))
+    }
+
+    @Test
     fun cropped2072UsesHardwareOes() {
         val choice = HdrOutputPlan.choose(
             manualOn = false,

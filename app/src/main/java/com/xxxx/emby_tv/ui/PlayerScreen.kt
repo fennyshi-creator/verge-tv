@@ -906,6 +906,21 @@ fun PlayerScreen(
         player.downmixStereo = output.downmixStereo
         player.passthroughRequested = !decodeAudio
         player.aacAc3 = output.aacAc3
+        com.xxxx.emby_tv.ui.player.HdrVisibility.noteDecision(
+            com.xxxx.emby_tv.ui.player.HdrVisibility.decisionLine(
+                vendorGles = com.xxxx.emby_tv.ui.player.VendorVideoRoute.current(),
+                width = 0,
+                height = 0,
+                pq = false,
+                chromaTopLeft = false,
+                hasMasteringDisplay = false,
+                streamWidth = video?.width,
+                streamHeight = video?.height,
+                streamTransfer = video?.colorTransfer,
+                streamPrimaries = video?.colorPrimaries,
+                streamColorspace = video?.colorSpace,
+            )
+        )
         com.debugly.fsplayer.audio.FsPassthroughLog.note(
             com.xxxx.emby_tv.data.remote.ClientLogText.redact(
                 "audio-plan input codec=${audioPlan?.codec} channels=${audioPlan?.channels} " +

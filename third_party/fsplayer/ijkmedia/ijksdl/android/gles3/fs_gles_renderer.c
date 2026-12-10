@@ -5,6 +5,7 @@
  */
 #include "fs_gles_renderer.h"
 #include "libavutil/pixfmt.h"
+#include "libavutil/pixdesc.h"
 #include "libswscale/swscale.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -278,19 +279,45 @@ static GLuint program(const char *fs)
     return program_pair(vertex_src, fs);
 }
 extern void fs_passthrough_log_line(const char *line);
-static void oes_fail(FSGLESRenderer *r, const char *reason)
+static void oes_fail_detail(FSGLESRenderer *r, const char *reason, int w, int h, const char *detail)
 {
-    char line[192];
+    char line[512];
     int n;
     if (!r || !reason)
         return;
     n = ++r->oes_fail_n;
     if (n != 1)
         return;
+    if (w < 0)
+        w = r->width;
+    if (h < 0)
+        h = r->height;
     snprintf(line, sizeof(line),
-             "gles-oes fail reason=%s n=%d w=%d h=%d",
-             reason, n, r->width, r->height);
+             "gles-oes fail reason=%s n=%d w=%d h=%d%s%s",
+             reason, n, w, h,
+             detail && detail[0] ? " " : "",
+             detail && detail[0] ? detail : "");
     fs_passthrough_log_line(line);
+}
+static void oes_fail(FSGLESRenderer *r, const char *reason)
+{
+    oes_fail_detail(r, reason, -1, -1, NULL);
+}
+static void oes_append_name(char *out, size_t cap, const char *name)
+{
+    size_t used;
+    if (!out || cap == 0 || !name || !name[0])
+        return;
+    used = strlen(out);
+    if (used >= cap - 1)
+        return;
+    if (used > 0) {
+        out[used++] = ',';
+        out[used] = '\0';
+        if (used >= cap - 1)
+            return;
+    }
+    strncat(out, name, cap - used - 1);
 }
 #include "fs_gles_mediacodec.inc"
 static const float identity[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};

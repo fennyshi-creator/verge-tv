@@ -1,6 +1,8 @@
 #ifndef FS_HDR_VISIBILITY_H
 #define FS_HDR_VISIBILITY_H
 
+#include <stddef.h>
+
 /*
  * Hardware-only path for one GLES failure: width at least 3840, height at
  * least 2072, PQ, HEVC chroma location type 2 (top-left), and no HDR10
@@ -15,5 +17,16 @@
 int fs_hdr_gles_hardware_oes(int width, int height, int pq, int chroma_top_left,
                              int has_mastering_display, int content_light_max_cll,
                              int content_light_max_fall);
+
+/*
+ * Names of the conditions that fail, comma-separated, or "none".
+ * Returns the same pass/fail as fs_hdr_gles_hardware_oes. Does not change it.
+ * Names: pq, chroma-top-left, width, height, mastering-display, max-cll, max-fall.
+ */
+int fs_hdr_gles_hardware_oes_reasons(char *out, size_t cap, int width, int height,
+                                     int pq, int chroma_top_left,
+                                     int has_mastering_display,
+                                     int content_light_max_cll,
+                                     int content_light_max_fall);
 
 #endif

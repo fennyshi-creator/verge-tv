@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "fs_hdr_visibility.h"
 
@@ -49,6 +50,19 @@ int main(void)
                fs_hdr_gles_hardware_oes(3840, 2072, 1, 1, 1, 0, 0), 0);
     expect_int("2072 with cll stays off",
                fs_hdr_gles_hardware_oes(3840, 2072, 1, 1, 0, 1000, 400), 0);
+    {
+        char failed[128];
+        int pass = fs_hdr_gles_hardware_oes_reasons(failed, sizeof(failed), 3840, 2072, 1, 0, 0, 0, 0);
+        expect_int("reasons match the decision", pass, fs_hdr_gles_hardware_oes(3840, 2072, 1, 0, 0, 0, 0));
+        expect_int("missing topleft is named", strcmp(failed, "chroma-top-left") == 0, 1);
+        pass = fs_hdr_gles_hardware_oes_reasons(failed, sizeof(failed), 3840, 2072, 1, 1, 0, 0, 0);
+        expect_int("2072 pass stays pass", pass, 1);
+        expect_int("pass names none", strcmp(failed, "none") == 0, 1);
+        pass = fs_hdr_gles_hardware_oes_reasons(failed, sizeof(failed), 1920, 1080, 0, 0, 1, 1000, 400);
+        expect_int("many failures still fail", pass, 0);
+        expect_int("each failed condition is named",
+                   strcmp(failed, "pq,chroma-top-left,width,height,mastering-display,max-cll,max-fall") == 0, 1);
+    }
     if (failures) {
         fprintf(stderr, "%d failed\n", failures);
         return 1;

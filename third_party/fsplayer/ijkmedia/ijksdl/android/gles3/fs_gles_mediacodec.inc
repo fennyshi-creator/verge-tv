@@ -150,7 +150,32 @@ static int mc_upload(FSGLESRenderer *r, const AVFrame *f)
          f->colorspace == AVCOL_SPC_BT2020_CL || f->color_trc == AVCOL_TRC_SMPTE2084 ||
          f->color_trc == AVCOL_TRC_ARIB_STD_B67)) {
         LOGE("MediaCodec OES rejects HDR/BT2020; select software decode before codec open");
-        oes_fail(r, "hdr-reject");
+        {
+            char failed[160];
+            char detail[384];
+            const char *trc = av_color_transfer_name(f->color_trc);
+            const char *primaries = av_color_primaries_name(f->color_primaries);
+            const char *space = av_color_space_name(f->colorspace);
+            failed[0] = '\0';
+            oes_append_name(failed, sizeof(failed), "allow-pq-oes");
+            if (f->color_primaries == AVCOL_PRI_BT2020)
+                oes_append_name(failed, sizeof(failed), "bt2020-primaries");
+            if (f->colorspace == AVCOL_SPC_BT2020_NCL)
+                oes_append_name(failed, sizeof(failed), "bt2020-ncl");
+            if (f->colorspace == AVCOL_SPC_BT2020_CL)
+                oes_append_name(failed, sizeof(failed), "bt2020-cl");
+            if (f->color_trc == AVCOL_TRC_SMPTE2084)
+                oes_append_name(failed, sizeof(failed), "pq");
+            if (f->color_trc == AVCOL_TRC_ARIB_STD_B67)
+                oes_append_name(failed, sizeof(failed), "hlg");
+            snprintf(detail, sizeof(detail),
+                     "trc=%s(%d) primaries=%s(%d) colorspace=%s(%d) allow_pq_oes=0 failed=%s",
+                     trc ? trc : "unknown", (int)f->color_trc,
+                     primaries ? primaries : "unknown", (int)f->color_primaries,
+                     space ? space : "unknown", (int)f->colorspace,
+                     failed);
+            oes_fail_detail(r, "hdr-reject", f->width, f->height, detail);
+        }
         r->mc_failed = 1;
         return -1;
     }

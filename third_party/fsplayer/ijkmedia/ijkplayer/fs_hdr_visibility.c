@@ -1,5 +1,8 @@
 #include "fs_hdr_visibility.h"
 
+#include <stdio.h>
+#include <string.h>
+
 int fs_hdr_gles_hardware_oes(int width, int height, int pq, int chroma_top_left,
                              int has_mastering_display, int content_light_max_cll,
                              int content_light_max_fall)
@@ -14,4 +17,51 @@ int fs_hdr_gles_hardware_oes(int width, int height, int pq, int chroma_top_left,
     if (content_light_max_cll > 0 || content_light_max_fall > 0)
         return 0;
     return 1;
+}
+
+static void append_reason(char *out, size_t cap, const char *name)
+{
+    size_t used;
+
+    if (!out || cap == 0 || !name || !name[0])
+        return;
+    used = strlen(out);
+    if (used >= cap - 1)
+        return;
+    if (used > 0) {
+        out[used++] = ',';
+        out[used] = '\0';
+        if (used >= cap - 1)
+            return;
+    }
+    strncat(out, name, cap - used - 1);
+}
+
+int fs_hdr_gles_hardware_oes_reasons(char *out, size_t cap, int width, int height,
+                                     int pq, int chroma_top_left,
+                                     int has_mastering_display,
+                                     int content_light_max_cll,
+                                     int content_light_max_fall)
+{
+    if (out && cap > 0)
+        out[0] = '\0';
+    if (!pq)
+        append_reason(out, cap, "pq");
+    if (!chroma_top_left)
+        append_reason(out, cap, "chroma-top-left");
+    if (width < 3840)
+        append_reason(out, cap, "width");
+    if (height < 2072)
+        append_reason(out, cap, "height");
+    if (has_mastering_display)
+        append_reason(out, cap, "mastering-display");
+    if (content_light_max_cll > 0)
+        append_reason(out, cap, "max-cll");
+    if (content_light_max_fall > 0)
+        append_reason(out, cap, "max-fall");
+    if (out && cap > 0 && out[0] == '\0')
+        snprintf(out, cap, "none");
+    return fs_hdr_gles_hardware_oes(width, height, pq, chroma_top_left,
+                                    has_mastering_display, content_light_max_cll,
+                                    content_light_max_fall);
 }

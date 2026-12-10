@@ -25,8 +25,8 @@ android {
         applicationId = "com.verge.tv"
         minSdk = 23
         targetSdk = 36
-        versionName = "1.0.37.2"
-        versionCode = 45
+        versionName = "1.0.37.3"
+        versionCode = 46
 //        versionCode = 92
 
     }
