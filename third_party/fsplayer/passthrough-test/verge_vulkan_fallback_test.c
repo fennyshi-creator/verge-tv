@@ -59,6 +59,24 @@ int main(void)
                          verge_vulkan_platform_is_old(28, "mt5891", "mt5891", "BRAVIA", "BRAVIA_ATV2", NULL)),
                      1, "opengl without becoming vendor");
 
+    /* Google TV Streamer (kirkwood): hardware and board platform are mt8696.
+     * Present backend only. Not the Dune/Realtek allowlist. */
+    failed += expect(verge_vulkan_platform_is_old(34, "mt8696", "mt8696", "kirkwood", "kirkwood", "mt8696"), 1, "mt8696 on android 14");
+    failed += expect(verge_vulkan_platform_is_old(34, "mt8696", "mt8696", "Google", "kirkwood", NULL), 1, "mt8696 hardware and platform");
+    failed += expect(verge_vulkan_platform_is_old(34, NULL, NULL, NULL, NULL, "MT8696"), 1, "mt8696 chip prop only");
+    failed += expect(verge_vulkan_platform_is_old(34, "board-MT8696", "exynos", "x", "y", NULL), 1, "bounded mt8696 in hardware");
+    failed += expect(verge_vulkan_platform_is_old(34, "mt86965", "msm", "board", "device", NULL), 0, "longer chip id is not mt8696");
+    failed += expect(verge_vulkan_platform_is_old(34, "mt86960", "mt86960", "x", "y", "mt86960"), 0, "mt86960 is not mt8696");
+    failed += expect(verge_vulkan_platform_is_old(34, "xmt8696", "msm", "board", "device", NULL), 0, "chip id needs a boundary");
+    failed += expect(verge_vulkan_platform_is_old(34, "mediatek", "mt8695", "google", "kirkwood", NULL), 0, "nearby mediatek is not mt8696");
+    failed += expect(verge_vulkan_platform_is_old(28, "mt5891", "mt5891", "BRAVIA", "BRAVIA_ATV2", "MT5891"), 1, "mt5891 still selects old platform");
+    failed += expect(verge_vendor_wants_gles("mt8696", "mt8696", "Google", "Google TV Streamer"), 0, "mt8696 is not dune or realtek");
+    failed += expect(verge_vout_use_gles(
+                         verge_vendor_wants_gles("mt8696", "mt8696", "Google", "kirkwood"),
+                         0,
+                         verge_vulkan_platform_is_old(34, "mt8696", "mt8696", "kirkwood", "kirkwood", NULL)),
+                     1, "mt8696 opengl without becoming vendor");
+
     failed += expect(verge_vulkan_result_is_fatal(0), 0, "success");
     failed += expect(verge_vulkan_result_is_fatal(1000001003), 0, "suboptimal rebuilds");
     failed += expect(verge_vulkan_result_is_fatal(-1000001004), 0, "out of date rebuilds");

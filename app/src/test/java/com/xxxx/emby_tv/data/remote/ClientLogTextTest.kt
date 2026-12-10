@@ -9,6 +9,15 @@ import java.io.File
 
 class ClientLogTextTest {
     @Test
+    fun endpointStaysUnderApi() {
+        assertEquals(
+            "https://example.test/api/tv-client-logs",
+            ClientLogText.endpoint("https://example.test/"),
+        )
+        assertFalse(ClientLogText.endpoint("https://example.test").contains("/emby/"))
+    }
+
+    @Test
     fun secretsAreRedacted() {
         val raw = "open X-Emby-Token: abcdef0123456789abcdef0123456789 Bearer secret-token api_key=abc password=hunter2"
         val cleaned = ClientLogText.redact(raw)
@@ -36,6 +45,49 @@ class ClientLogTextTest {
         assertTrue(cleaned.contains("raw_media_bytes=27525120"))
         assertTrue(cleaned.contains("1234567890123456789012345678901234567890"))
         assertFalse(cleaned.contains("[redacted]"))
+    }
+
+    @Test
+    fun bodyStaysUnderOneMegabyte() {
+        val huge = "x".repeat(2_000_000)
+        val body = ClientLogText.jsonBody(huge, "logcat " + "y".repeat(200_000))
+        assertTrue(body.toByteArray(Charsets.UTF_8).size <= ClientLogText.MAX_BODY_BYTES)
+        assertTrue(body.startsWith("{\"log\":"))
+        assertTrue(body.contains("[truncated]"))
+    }
+
+    @Test
+    fun oversizedBodyKeepsTheNewestLines() {
+        val body = ClientLogText.jsonBody("HEAD-START\n" + "x".repeat(2_000_000) + "TAIL-END-12345", null)
+        assertTrue(body.contains("TAIL-END-12345"))
+        assertFalse(body.contains("HEAD-START"))
+        assertTrue(body.toByteArray(Charsets.UTF_8).size <= ClientLogText.MAX_BODY_BYTES)
+    }
+
+    @Test
+    fun tombstoneFramesAfterBacktraceAreKept() {
+        val raw = """
+            I/FsPassthrough: opened encoded AudioTrack encoding=13
+            F/libc: Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0
+            F/DEBUG: signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0
+            F/DEBUG: backtrace:
+            F/DEBUG: #00 pc 000000000001234 libaudioclient.so (android::AudioTrack::start+32)
+            F/DEBUG: #01 pc 00000000000abcd libfsplayer.so (aout_thread_n+80)
+            I/Other: noise that is not a frame
+        """.trimIndent()
+        val slice = ClientLogText.sliceCrashLog(raw)
+        assertTrue(slice.contains("#00 pc 000000000001234 libaudioclient.so"))
+        assertTrue(slice.contains("#01 pc 00000000000abcd libfsplayer.so"))
+        assertTrue(slice.contains("Fatal signal 11"))
+        assertFalse(slice.contains("noise that is not a frame"))
+    }
+
+    @Test
+    fun quotesAndNewlinesAreEscaped() {
+        val body = ClientLogText.jsonBody("say \"hi\"\nnext", null)
+        assertTrue(body.contains("\\\"hi\\\""))
+        assertTrue(body.contains("\\n"))
+        assertFalse(body.contains("\n"))
     }
 
     @Test
@@ -98,17 +150,37 @@ class ClientLogTextTest {
     }
 
     @Test
-    fun playbackLogIsNotUploaded() {
+    fun settingsUploadsManuallyAndColdStartDoesNot() {
         val roots = listOf(File("app/src/main"), File("src/main"), File("../app/src/main"))
         val root = roots.firstOrNull { it.isDirectory } ?: error("missing app sources")
         val kotlin = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
         val app = kotlin.first { it.name == "App.kt" }.readText()
-        val screen = File(root, "java/com/xxxx/emby_tv/ui/SettingsScreen.kt").readText()
+        val uploader = kotlin.first { it.name == "ClientLogUploader.kt" }.readText()
         assertTrue(app.contains("FsPassthroughLog.attach"))
         assertFalse(app.contains("uploadPending"))
         assertFalse(app.contains("ClientLogUploader"))
-        assertFalse(kotlin.any { it.name == "ClientLogUploader.kt" })
-        assertFalse(screen.contains("上传播放日志"))
-        assertFalse(kotlin.joinToString("\n") { it.readText() }.contains("/api/tv-client-logs"))
+        assertFalse(uploader.contains("fun rotate"))
+        assertFalse(uploader.contains("uploadPendingAsync"))
+        assertTrue(uploader.contains("ClientLogText.endpoint"))
+        assertTrue(uploader.contains("ClientLogText.jsonBody"))
+        assertTrue(uploader.contains("fun uploadCurrentAsync"))
+        assertTrue(uploader.contains("FsPassthroughLog.snapshot"))
+        val manual = uploader.substring(uploader.indexOf("fun uploadCurrent("), uploader.indexOf("private class Account"))
+        assertTrue(manual.contains("pending.delete()"))
+        assertFalse(manual.contains("live.delete"))
+        val screen = File(root, "java/com/xxxx/emby_tv/ui/SettingsScreen.kt").readText()
+        val server = screen.indexOf("\"服务器\" ->")
+        val button = screen.indexOf("上传播放日志")
+        val proxy = screen.indexOf("\"代理\" ->")
+        assertTrue(server >= 0 && button > server && proxy > button)
+        assertTrue(screen.contains("uploadCurrentAsync"))
+        assertTrue(screen.contains("已上传"))
+        assertTrue(screen.contains("请先登录"))
+        assertTrue(screen.contains("暂无播放日志"))
+        assertTrue(screen.contains("上传失败，请检查网络或登录状态"))
+        assertFalse(screen.contains("apiKey"))
+        assertFalse(uploader.contains("playbackSpeed"))
+        assertFalse(uploader.contains("hdrToSdr"))
+        assertFalse(uploader.contains("passthroughEnabled"))
     }
 }

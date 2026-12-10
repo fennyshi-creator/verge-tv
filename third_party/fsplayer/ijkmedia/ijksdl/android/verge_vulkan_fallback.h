@@ -14,7 +14,7 @@ void verge_vulkan_fallback_clear(void);
 
 /*
  * Present backend only. vendor_gles is the unchanged Dune/Realtek allowlist.
- * old_platform is a separate preselection (Android 7 and older, or MT5891).
+ * old_platform is a separate preselection (Android 7 and older, MT5891, or MT8696).
  * A remembered Vulkan failure also selects OpenGL. None of these rewrite
  * the allowlist, and a failure never sends the process back to Vulkan.
  */
@@ -24,7 +24,8 @@ int verge_vout_use_gles(int vendor_gles, int vulkan_failed, int old_platform);
  * 1 when this device should open OpenGL and never create Vulkan.
  * Android 7 is API 24-25; API 23 is older and has no platform Vulkan.
  * API 26 and newer stay on Vulkan unless a listed old SoC id is present.
- * MT5891 is matched as its own id, not as "Sony", "BRAVIA", or "MediaTek".
+ * MT5891 and MT8696 are matched as their own ids, not as "Sony", "BRAVIA",
+ * "Google", or "MediaTek". A longer id such as mt86965 is not MT8696.
  * This does not mean the device is on the Dune/Realtek allowlist.
  */
 int verge_vulkan_platform_is_old(int sdk_int, const char *hardware,

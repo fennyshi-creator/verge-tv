@@ -4776,8 +4776,10 @@ static int ffp_android_mediacodec_wanted(FFPlayer *ffp, enum AVCodecID id)
 }
 
 /*
- * 2160p PQ, chroma top-left, no HDR10 static metadata. The GLES window is
- * black on an SDR display. Keep MediaCodec and sample OES. Color may be gray.
+ * 4K PQ, chroma top-left, no HDR10 static metadata. Height is codecpar
+ * height: the cropped picture (2072 for this encode) or a taller padded
+ * coded height. The GLES window is black on an SDR display. Keep MediaCodec
+ * and sample OES. Color may be gray.
  */
 static void fs_hdr_apply_gles_oes(FFPlayer *ffp, const AVCodecContext *avctx, const AVStream *st)
 {
@@ -4800,11 +4802,31 @@ static void fs_hdr_apply_gles_oes(FFPlayer *ffp, const AVCodecContext *avctx, co
         }
     }
 #endif
-    oes = fs_hdr_gles_hardware_oes(
-        st->codecpar->width, st->codecpar->height,
-        st->codecpar->color_trc == AVCOL_TRC_SMPTE2084,
-        st->codecpar->chroma_location == AVCHROMA_LOC_TOPLEFT,
-        mastering, cll, fall);
+    {
+        char failed[160];
+        char line[640];
+        const char *trc = av_color_transfer_name(st->codecpar->color_trc);
+        const char *primaries = av_color_primaries_name(st->codecpar->color_primaries);
+        const char *space = av_color_space_name(st->codecpar->color_space);
+        const char *chroma = av_chroma_location_name(st->codecpar->chroma_location);
+        int pq = st->codecpar->color_trc == AVCOL_TRC_SMPTE2084;
+        int top_left = st->codecpar->chroma_location == AVCHROMA_LOC_TOPLEFT;
+        oes = fs_hdr_gles_hardware_oes_reasons(
+            failed, sizeof(failed),
+            st->codecpar->width, st->codecpar->height,
+            pq, top_left, mastering, cll, fall);
+        snprintf(line, sizeof(line),
+                 "hdr-output gate result=%s w=%d h=%d trc=%s(%d) primaries=%s(%d) "
+                 "colorspace=%s(%d) chroma=%s(%d) mastering=%d cll=%d fall=%d failed=%s",
+                 oes ? "pass" : "fail",
+                 st->codecpar->width, st->codecpar->height,
+                 trc ? trc : "unknown", (int)st->codecpar->color_trc,
+                 primaries ? primaries : "unknown", (int)st->codecpar->color_primaries,
+                 space ? space : "unknown", (int)st->codecpar->color_space,
+                 chroma ? chroma : "unknown", (int)st->codecpar->chroma_location,
+                 mastering, cll, fall, failed);
+        fs_passthrough_log_line(line);
+    }
     if (!ffp->vout)
         return;
     SDL_VoutAndroid_SetAllowPqOes(ffp->vout, oes);
