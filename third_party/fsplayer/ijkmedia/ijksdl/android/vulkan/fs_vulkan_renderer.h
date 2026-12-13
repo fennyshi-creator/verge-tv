@@ -89,6 +89,8 @@ void fs_vulkan_renderer_set_background_color(FSVulkanRenderer *r, int red, int g
  * allow 对应 iOS 的 allowHDRDirectDisplay，默认 1。
  */
 void fs_vulkan_renderer_set_allow_hdr_display(FSVulkanRenderer *r, int allow);
+/* 1 = try HDR10 ST2084 swapchain. Failure keeps the 8-bit UNORM swapchain. */
+void fs_vulkan_renderer_set_hdr_output(FSVulkanRenderer *r, int enable);
 int  fs_vulkan_renderer_is_hdr_content(FSVulkanRenderer *r);
 int  fs_vulkan_renderer_is_hdr_display_active(FSVulkanRenderer *r);
 

@@ -208,6 +208,8 @@ static const AVOption ffp_context_options[] = {
         OPTION_OFFSET(audio_passthrough_joc), OPTION_INT(0, 0, 1) },
     { "hdr-window-output",                  "GLES: HDR MediaCodec targets the window surface",
         OPTION_OFFSET(hdr_window_output),   OPTION_INT(0, 0, 1) },
+    { "vulkan-hdr-output",                  "Vulkan: HDR10 ST2084 swapchain when the display can create one",
+        OPTION_OFFSET(vulkan_hdr_output),   OPTION_INT(0, 0, 1) },
     { "aac-ac3",                            "re-encode multichannel AAC to AC-3",
         OPTION_OFFSET(aac_ac3),             OPTION_INT(0, 0, 1) },
     { "pcm-downmix-stereo",                 "compatible decode opens 2-channel PCM",

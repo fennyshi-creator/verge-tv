@@ -885,15 +885,26 @@ fun PlayerScreen(
             video?.colorTransfer,
             video?.codec,
         )
+        val sourcePq = com.xxxx.emby_tv.ui.player.DisplayHdr.sourceWantsHdr10(
+            video?.videoRange,
+            video?.videoRangeType,
+            video?.colorTransfer,
+            video?.codec,
+        )
+        val display = com.xxxx.emby_tv.ui.player.DisplayHdr.read(context)
+        val displayVerdict = com.xxxx.emby_tv.ui.player.DisplayHdr.verdict(display)
         val choice = com.xxxx.emby_tv.ui.player.HdrOutputPlan.choose(
             manualOn = hdrToSdr,
             sourceHdr = sourceHdr,
             vendorGles = com.xxxx.emby_tv.ui.player.VendorVideoRoute.current(),
             api = android.os.Build.VERSION.SDK_INT,
             hardwareRequestAvailable = com.xxxx.emby_tv.ui.player.HdrToneMap.hardwareRequestAvailable(),
+            displayClearHdr = displayVerdict.clearHdrTv,
+            sourcePq = sourcePq,
         )
         player.mapHdrToSdr = choice.mapHdrToSdr
         player.hdrWindowOutput = choice.windowSurface
+        player.vulkanHdrOutput = choice.vulkanHdr
         directHdrWindow = choice.windowSurface
         if (choice.windowSurface && frameWidth <= 0) {
             frameWidth = video?.width ?: 0
@@ -921,6 +932,20 @@ fun PlayerScreen(
                 streamColorspace = video?.colorSpace,
             )
         )
+        val hdrReason = when {
+            choice.vulkanHdr -> "hdr-tv"
+            !sourceHdr -> "sdr-source"
+            hdrToSdr -> "hdr-to-sdr"
+            com.xxxx.emby_tv.ui.player.VendorVideoRoute.current() -> "vendor-gles"
+            !sourcePq -> "hlg"
+            else -> displayVerdict.reason
+        }
+        com.debugly.fsplayer.audio.FsPassthroughLog.note(
+            com.xxxx.emby_tv.ui.player.DisplayHdr.decisionLine(display, displayVerdict)
+        )
+        com.debugly.fsplayer.audio.FsPassthroughLog.note(
+            com.xxxx.emby_tv.ui.player.HdrOutputPlan.planLine(choice, hdrReason)
+        )
         com.debugly.fsplayer.audio.FsPassthroughLog.note(
             com.xxxx.emby_tv.data.remote.ClientLogText.redact(
                 "audio-plan input codec=${audioPlan?.codec} channels=${audioPlan?.channels} " +
@@ -931,7 +956,7 @@ fun PlayerScreen(
                     "aacMode=$aacAc3Mode routeType=${routeSnapshot.type} " +
                     "allowBitstream=$routeAllowsBitstream " +
                     "hdrMode=${choice.mode} map=${choice.mapHdrToSdr} window=${choice.windowSurface} " +
-                    "software=${choice.softwareVideo} decoder=$decoderPreference"
+                    "vulkanHdr=${choice.vulkanHdr} software=${choice.softwareVideo} decoder=$decoderPreference"
             )
         )
     }

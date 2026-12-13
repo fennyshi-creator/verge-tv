@@ -608,6 +608,8 @@ typedef struct FFPlayer {
     int audio_passthrough_joc;
     /* GLES only. 1 = HDR MediaCodec renders to the window, not the SDR OES texture. */
     int hdr_window_output;
+    /* Vulkan only. 1 = try an HDR10 ST2084 swapchain. 0 keeps the 8-bit path. */
+    int vulkan_hdr_output;
     /* 0 auto, 1 on, 2 off. Decided in the app; native only sees 0 or 1. */
     int aac_ac3;
     /* Compatible decode: open 2-channel PCM and do not start a compressed track. */

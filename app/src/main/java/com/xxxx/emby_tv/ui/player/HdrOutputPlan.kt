@@ -6,6 +6,10 @@ package com.xxxx.emby_tv.ui.player
  * GLES does not use that shader: software tonemap stutters and stayed black.
  * A 3840-wide PQ top-left frame at least 2072 tall, with no static metadata,
  * uses hardware OES instead of the window surface, with the switch on or off.
+ *
+ * A clear HDR TV, a PQ source, and the switch off keeps Vulkan and asks for
+ * an HDR10 swapchain. That flag does not select the window surface or the
+ * hdr_direct shader. Unknown or SDR displays leave it off.
  */
 object HdrOutputPlan {
     data class Choice(
@@ -14,6 +18,7 @@ object HdrOutputPlan {
         val requestHardwareSdr: Boolean,
         val windowSurface: Boolean,
         val softwareVideo: Boolean,
+        val vulkanHdr: Boolean = false,
     )
 
     fun choose(
@@ -29,6 +34,8 @@ object HdrOutputPlan {
         hasMasteringDisplay: Boolean = false,
         contentLightMaxCll: Int = 0,
         contentLightMaxFall: Int = 0,
+        displayClearHdr: Boolean = false,
+        sourcePq: Boolean = true,
     ): Choice {
         if (HdrVisibility.hardwareOes(
                 vendorGles,
@@ -47,6 +54,7 @@ object HdrOutputPlan {
                 requestHardwareSdr = false,
                 windowSurface = false,
                 softwareVideo = false,
+                vulkanHdr = false,
             )
         }
         val mode = HdrMap.mode(
@@ -61,12 +69,20 @@ object HdrOutputPlan {
         val request = mode == HdrMap.HARDWARE
         val window = vendorGles && sourceHdr && !map && !request
         val applied = if (vendorGles && shader) HdrMap.DIRECT else mode
+        val vulkanHdr = displayClearHdr && sourcePq && sourceHdr && !manualOn && !vendorGles
         return Choice(
             mode = applied,
             mapHdrToSdr = map,
             requestHardwareSdr = request,
             windowSurface = window,
             softwareVideo = map,
+            vulkanHdr = vulkanHdr,
         )
+    }
+
+    fun planLine(choice: Choice, reason: String): String {
+        return "hdr-output vulkan plan result=${if (choice.vulkanHdr) "choose" else "skip"} " +
+            "reason=$reason mode=${choice.mode} map=${choice.mapHdrToSdr} " +
+            "window=${choice.windowSurface} software=${choice.softwareVideo}"
     }
 }
