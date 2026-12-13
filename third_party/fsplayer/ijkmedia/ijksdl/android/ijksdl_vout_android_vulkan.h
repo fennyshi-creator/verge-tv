@@ -124,6 +124,8 @@ void SDL_VoutAndroid_SetBackgroundColor(SDL_Vout *vout, int red, int green, int 
 void SDL_VoutAndroid_SetAllowHDRDirectDisplay(SDL_Vout *vout, int allow);
 /* GLES HDR: MediaCodec draws the window. 0 keeps the SDR external-texture path. */
 void SDL_VoutAndroid_SetHdrWindowOutput(SDL_Vout *vout, int enable);
+/* Vulkan HDR10: try an ST2084 swapchain. Does not switch the GLES window path. */
+void SDL_VoutAndroid_SetVulkanHdrOutput(SDL_Vout *vout, int enable);
 /* GLES only. Lets one PQ encode show through the OES texture instead of staying black. */
 void SDL_VoutAndroid_SetAllowPqOes(SDL_Vout *vout, int enable);
 /* 是否正在直显 HDR（iOS 的 directDisplayHDRSupportted） */

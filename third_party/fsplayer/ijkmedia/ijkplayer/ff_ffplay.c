@@ -1398,6 +1398,27 @@ static void fs_android_apply_vout_fallback(FFPlayer *ffp, Frame *vp, SDL_Texture
 }
 #endif
 
+#if defined(__ANDROID__)
+/* MediaCodec frames often leave color fields unspecified. Copy the stream
+ * tags so the Vulkan path can tell PQ/BT.2020 from SDR. Does not convert. */
+static void fs_android_stamp_hw_color(FFPlayer *ffp, AVFrame *frame)
+{
+    AVCodecParameters *par;
+    if (!ffp || !ffp->is || !frame || frame->format != AV_PIX_FMT_MEDIACODEC)
+        return;
+    if (!ffp->is->video_st || !(par = ffp->is->video_st->codecpar))
+        return;
+    if (frame->color_trc == AVCOL_TRC_UNSPECIFIED)
+        frame->color_trc = par->color_trc;
+    if (frame->colorspace == AVCOL_SPC_UNSPECIFIED)
+        frame->colorspace = par->color_space;
+    if (frame->color_primaries == AVCOL_PRI_UNSPECIFIED)
+        frame->color_primaries = par->color_primaries;
+    if (frame->color_range == AVCOL_RANGE_UNSPECIFIED)
+        frame->color_range = par->color_range;
+}
+#endif
+
 static void video_image_display2(FFPlayer *ffp)
 {
     VideoState *is = ffp->is;
@@ -1431,6 +1452,7 @@ static void video_image_display2(FFPlayer *ffp)
             }
         }
 #if defined(__ANDROID__)
+        fs_android_stamp_hw_color(ffp, vp->frame);
         fs_android_apply_vout_fallback(ffp, vp, &sub_overlay);
 #endif
         SDL_VoutDisplayYUVOverlay(ffp->vout, vp, sub_overlay);

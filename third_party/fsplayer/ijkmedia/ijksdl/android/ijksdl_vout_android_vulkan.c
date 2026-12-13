@@ -685,6 +685,13 @@ void SDL_VoutAndroid_SetHdrWindowOutput(SDL_Vout *vout, int enable)
     fs_gles_renderer_set_hdr_window_output(vout->opaque->gles, enable);
 }
 
+void SDL_VoutAndroid_SetVulkanHdrOutput(SDL_Vout *vout, int enable)
+{
+    if (!vout || !vout->opaque || vout->opaque->gles || !vout->opaque->renderer)
+        return;
+    fs_vulkan_renderer_set_hdr_output(vout->opaque->renderer, enable);
+}
+
 void SDL_VoutAndroid_SetAllowPqOes(SDL_Vout *vout, int enable)
 {
     if (!vout || !vout->opaque || !vout->opaque->gles)

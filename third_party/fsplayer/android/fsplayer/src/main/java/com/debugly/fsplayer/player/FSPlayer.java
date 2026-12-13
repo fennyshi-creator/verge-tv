@@ -1457,8 +1457,8 @@ public final class FSPlayer extends AbstractMediaPlayer {
 
     /**
      * 是否允许 HDR 直显，对应 iOS 的 allowHDRDirectDisplay（默认 YES）。
-     * 只有「内容是 HDR（BT.2020）且屏能直出」时才不做色调映射；
-     * 当前交换链是 8bit UNORM，所以实际上总是走 iOS 的 hdr2sdr 色调映射。
+     * 8bit 交换链上 BT.2020 软解仍走 hdr2sdr。HDR10 Vulkan 交换链是另一条路，
+     * 不靠这个开关，也不走 hdr_direct。
      */
     public void setAllowHDRDirectDisplay(boolean allow) {
         mAllowHDRDirectDisplay = allow;
@@ -1471,8 +1471,7 @@ public final class FSPlayer extends AbstractMediaPlayer {
 
     /**
      * 是否正在直显 HDR，对应 iOS 的 directDisplayHDRSupportted。
-     * 注意：安卓这边交换链是 8bit UNORM，直出 HDR 需要 10bit/浮点交换链 +
-     * ANativeWindow 的 HDR data space，目前恒为 false（即总是色调映射到 SDR）。
+     * 这仍表示 hdr_direct（EDR 归一化），不是 HDR10 交换链。8bit 路径上为 false。
      */
     public boolean isDirectDisplayHDRSupported() {
         return native_isDirectDisplayHDRSupported();

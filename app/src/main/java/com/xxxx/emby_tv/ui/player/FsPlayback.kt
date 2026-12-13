@@ -99,6 +99,8 @@ class FsPlayback(private val appContext: Context) {
         private set
     /** GLES devices send HDR MediaCodec to the window surface instead of the SDR OES texture. */
     var hdrWindowOutput: Boolean = false
+    /** Clear HDR TV + PQ source + switch off: Vulkan HDR10 swapchain, still not the window. */
+    var vulkanHdrOutput: Boolean = false
     /** Decode multichannel AAC and re-encode AC-3. Never set for AC-3 or E-AC-3 sources. */
     var aacAc3: Boolean = false
     var jocHint: Boolean = false
@@ -623,12 +625,17 @@ class FsPlayback(private val appContext: Context) {
         val videoHardware = if (mapHdrToSdr || preferSoftwareVideo) 0L else 1L
         noteEngine(
             "video-decoder mediacodec=$videoHardware hdrShader=$mapHdrToSdr software=$preferSoftwareVideo " +
-                "hdrWindow=$hdrWindowOutput aacAc3=$aacAc3"
+                "hdrWindow=$hdrWindowOutput vulkanHdr=$vulkanHdrOutput aacAc3=$aacAc3"
         )
         player.setOption(
             FSPlayer.OPT_CATEGORY_PLAYER,
             "hdr-window-output",
             if (hdrWindowOutput) 1L else 0L,
+        )
+        player.setOption(
+            FSPlayer.OPT_CATEGORY_PLAYER,
+            "vulkan-hdr-output",
+            if (vulkanHdrOutput) 1L else 0L,
         )
         player.setOption(
             FSPlayer.OPT_CATEGORY_PLAYER,

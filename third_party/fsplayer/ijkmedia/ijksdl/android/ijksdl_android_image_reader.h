@@ -34,6 +34,7 @@
 #define IJKSDL_ANDROID__IJKSDL_ANDROID_IMAGE_READER_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <jni.h>
 
 typedef struct SDL_AndroidImageReader SDL_AndroidImageReader;
@@ -65,6 +66,14 @@ int SDL_AndroidImageReader_acquireLatest(SDL_AndroidImageReader *r, void **out_h
 
 /* 释放最近一次 acquire 到的 image。 */
 void SDL_AndroidImageReader_releaseImage(SDL_AndroidImageReader *r);
+
+/*
+ * ANativeWindow_setBuffersDataSpace on the reader window (decoder consumer)
+ * or any native window. 0 on success, -2 if the symbol is missing, otherwise
+ * the NDK error. Does not fail playback by itself.
+ */
+int SDL_AndroidImageReader_setDataSpace(SDL_AndroidImageReader *r, int32_t data_space);
+int SDL_AndroidWindow_setDataSpace(void *window, int32_t data_space);
 
 void SDL_AndroidImageReader_destroy(SDL_AndroidImageReader *r);
 
