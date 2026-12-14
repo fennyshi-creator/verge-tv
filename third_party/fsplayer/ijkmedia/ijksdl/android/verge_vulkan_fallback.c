@@ -11,10 +11,22 @@
 
 /*
  * Process-lifetime only. Not stored next to Dolby, sync, or HDR-SDR.
- * 0 = Vulkan may still be tried. 1 = later plays in this process use OpenGL.
- * Nothing writes this back to 0 except verge_vulkan_fallback_clear().
+ * FAILED = later plays in this process use OpenGL.
+ * SURFACE = the only reason is VK_ERROR_SURFACE_LOST_KHR. Exit drops that.
+ * EXIT = setSurface(null) has started and the window is going away.
+ * A real failure clears SURFACE and stays across exit.
  */
-static int g_vulkan_failed = 0;
+#define VERGE_VK_STATE_FAILED 1
+#define VERGE_VK_STATE_SURFACE 2
+#define VERGE_VK_STATE_EXIT 4
+
+static int g_vulkan_state = 0;
+
+static int state_cas(int *old, int next)
+{
+    return __atomic_compare_exchange_n(&g_vulkan_state, old, next, 0,
+                                       __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
 
 /* Chip id bounded by non-alphanumeric, so mt58915 does not match mt5891
  * and mt86965 does not match mt8696. */
@@ -54,17 +66,67 @@ static int text_has_old_chip(const char *value)
 
 int verge_vulkan_fallback_failed(void)
 {
-    return __atomic_load_n(&g_vulkan_failed, __ATOMIC_ACQUIRE) ? 1 : 0;
+    return (__atomic_load_n(&g_vulkan_state, __ATOMIC_ACQUIRE) & VERGE_VK_STATE_FAILED) ? 1 : 0;
 }
 
 void verge_vulkan_fallback_mark(void)
 {
-    __atomic_store_n(&g_vulkan_failed, 1, __ATOMIC_RELEASE);
+    int old = __atomic_load_n(&g_vulkan_state, __ATOMIC_RELAXED);
+    for (;;) {
+        int next = (old & VERGE_VK_STATE_EXIT) | VERGE_VK_STATE_FAILED;
+        if (state_cas(&old, next))
+            return;
+    }
 }
 
 void verge_vulkan_fallback_clear(void)
 {
-    __atomic_store_n(&g_vulkan_failed, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_vulkan_state, 0, __ATOMIC_RELEASE);
+}
+
+int verge_vulkan_result_is_surface_lost(int result)
+{
+    return result == VERGE_VK_ERROR_SURFACE_LOST_KHR;
+}
+
+int verge_vulkan_fallback_note_surface_lost(void)
+{
+    int old = __atomic_load_n(&g_vulkan_state, __ATOMIC_RELAXED);
+    for (;;) {
+        int next;
+        if (old & VERGE_VK_STATE_EXIT)
+            return 0;
+        if ((old & VERGE_VK_STATE_FAILED) && !(old & VERGE_VK_STATE_SURFACE))
+            return 1;
+        next = (old & VERGE_VK_STATE_EXIT) | VERGE_VK_STATE_FAILED | VERGE_VK_STATE_SURFACE;
+        if (state_cas(&old, next))
+            return 1;
+    }
+}
+
+int verge_vulkan_fallback_begin_surface_exit(void)
+{
+    int old = __atomic_load_n(&g_vulkan_state, __ATOMIC_RELAXED);
+    for (;;) {
+        int cleared = 0;
+        int next = old | VERGE_VK_STATE_EXIT;
+        if ((old & VERGE_VK_STATE_FAILED) && (old & VERGE_VK_STATE_SURFACE)) {
+            next = VERGE_VK_STATE_EXIT;
+            cleared = 1;
+        }
+        if (state_cas(&old, next))
+            return cleared;
+    }
+}
+
+void verge_vulkan_fallback_end_surface_exit(void)
+{
+    int old = __atomic_load_n(&g_vulkan_state, __ATOMIC_RELAXED);
+    for (;;) {
+        int next = old & ~VERGE_VK_STATE_EXIT;
+        if (state_cas(&old, next))
+            return;
+    }
 }
 
 int verge_vout_use_gles(int vendor_gles, int vulkan_failed, int old_platform)

@@ -35,4 +35,14 @@ int fs_vulkan_pick_hdr10(const FsVkSurfaceFormat *formats, int count, FsVkSurfac
 const char *fs_vulkan_format_name(int format);
 const char *fs_vulkan_colorspace_name(int color_space);
 
+/*
+ * Value to push before the window is attached.
+ * setOption stores vulkan-hdr-output in the player dictionary. prepare copies
+ * that dictionary onto the player later, so the struct field is still 0 when
+ * setSurface runs first. option_present means the dictionary still has the key;
+ * that recorded value wins. After prepare consumes the key, field_value is it.
+ * Only the exact string "1" requests HDR10. SDR playback stays 0.
+ */
+int fs_vulkan_hdr_requested(int field_value, int option_present, const char *option_value);
+
 #endif

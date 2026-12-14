@@ -82,9 +82,36 @@ int main(void)
     failed += expect(verge_vulkan_result_is_fatal(-1000001004), 0, "out of date rebuilds");
     failed += expect(verge_vulkan_result_is_fatal(-4), 1, "device lost");
     failed += expect(verge_vulkan_result_is_fatal(-1000000000), 1, "surface lost");
+    failed += expect(verge_vulkan_result_is_surface_lost(-1000000000), 1, "surface lost code");
+    failed += expect(verge_vulkan_result_is_surface_lost(-4), 0, "device lost is not surface lost");
     failed += expect(verge_vulkan_result_is_fatal(-3), 1, "init failed");
     failed += expect(verge_vulkan_result_is_fatal(1), 0, "non-negative is not fatal");
     failed += expect(VERGE_VULKAN_REBUILD_LIMIT >= 2, 1, "rebuilds get more than one try");
+
+    /*
+     * A surface lost while the picture is up is remembered until the window
+     * is torn down. setSurface(null) drops that memory. The next play tries
+     * Vulkan again. Device lost and a create failure stay for the process.
+     */
+    verge_vulkan_fallback_clear();
+    failed += expect(verge_vulkan_fallback_note_surface_lost(), 1, "in-play surface lost is remembered");
+    failed += expect(verge_vulkan_fallback_failed(), 1, "in-play surface lost selects opengl until exit");
+    failed += expect(verge_vulkan_fallback_begin_surface_exit(), 1, "exit drops surface lost");
+    failed += expect(verge_vulkan_fallback_failed(), 0, "next play may try vulkan");
+    failed += expect(verge_vulkan_fallback_note_surface_lost(), 0, "surface lost during exit is ignored");
+    failed += expect(verge_vulkan_fallback_failed(), 0, "exit surface lost stays clear");
+    verge_vulkan_fallback_end_surface_exit();
+    failed += expect(verge_vulkan_fallback_failed(), 0, "ending exit does not invent a failure");
+    failed += expect(verge_vulkan_fallback_note_surface_lost(), 1, "after the next window a surface lost counts");
+    verge_vulkan_fallback_clear();
+
+    verge_vulkan_fallback_mark();
+    failed += expect(verge_vulkan_fallback_begin_surface_exit(), 0, "exit keeps a real failure");
+    failed += expect(verge_vulkan_fallback_failed(), 1, "device or create failure remains");
+    failed += expect(verge_vulkan_fallback_note_surface_lost(), 0, "exit does not downgrade a real failure");
+    verge_vulkan_fallback_end_surface_exit();
+    failed += expect(verge_vulkan_fallback_failed(), 1, "ending exit does not clear a real failure");
+    verge_vulkan_fallback_clear();
 
     return failed ? 1 : 0;
 }

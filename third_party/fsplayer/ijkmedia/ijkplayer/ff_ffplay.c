@@ -7092,6 +7092,19 @@ static void ffp_show_dict(FFPlayer *ffp, const char *tag, AVDictionary *dict)
     }
 }
 
+#if defined(__ANDROID__)
+extern void ijkmp_android_push_vulkan_hdr_output(FFPlayer *ffp);
+static void ffp_push_vulkan_hdr_output(FFPlayer *ffp)
+{
+    ijkmp_android_push_vulkan_hdr_output(ffp);
+}
+#else
+static void ffp_push_vulkan_hdr_output(FFPlayer *ffp)
+{
+    (void)ffp;
+}
+#endif
+
 #if CONFIG_VIDEO_AVFILTER
 static void resetVideoFilter(FFPlayer *ffp, const char *filter) {
     av_freep(&ffp->vfilters);
@@ -7124,6 +7137,9 @@ int ffp_prepare_async_l(FFPlayer *ffp, const char *file_name)
     av_log(NULL, AV_LOG_INFO, "===================\n");
 
     av_opt_set_dict(ffp, &ffp->player_opts);
+    /* The surface may already own an 8-bit swapchain. Push the flag that
+     * prepare just copied so the next frame rebuilds HDR10 when it was asked. */
+    ffp_push_vulkan_hdr_output(ffp);
     if (!ffp->aout) {
         ffp->aout = ffpipeline_open_audio_output(ffp->pipeline, ffp);
         if (!ffp->aout)
@@ -7716,6 +7732,7 @@ int ffp_reload_video_stream(FFPlayer *ffp)
 
         // Sync dynamic player options from options dictionary to struct fields
         av_opt_set_dict(ffp, &ffp->player_opts);
+        ffp_push_vulkan_hdr_output(ffp);
         
         if (is->video_stream >= 0) {
             stream_component_close(ffp, is->video_stream);

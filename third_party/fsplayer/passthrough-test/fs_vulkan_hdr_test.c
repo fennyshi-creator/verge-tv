@@ -45,6 +45,14 @@ int main(void)
     expect_int("name hdr10", strcmp(fs_vulkan_colorspace_name(FS_VK_COLOR_SPACE_HDR10_ST2084_EXT), "HDR10_ST2084") == 0, 1);
     expect_int("name format", strcmp(fs_vulkan_format_name(FS_VK_FORMAT_A2B10G10R10_UNORM_PACK32), "A2B10G10R10_UNORM_PACK32") == 0, 1);
 
+    /* configure writes the dictionary. setSurface runs before prepare copies it. */
+    expect_int("recorded 1 wins over an unset field", fs_vulkan_hdr_requested(0, 1, "1"), 1);
+    expect_int("recorded 0 stays SDR", fs_vulkan_hdr_requested(1, 1, "0"), 0);
+    expect_int("missing option text is SDR", fs_vulkan_hdr_requested(1, 1, NULL), 0);
+    expect_int("empty option text is SDR", fs_vulkan_hdr_requested(1, 1, ""), 0);
+    expect_int("after prepare the field is the request", fs_vulkan_hdr_requested(1, 0, NULL), 1);
+    expect_int("after prepare SDR stays off", fs_vulkan_hdr_requested(0, 0, "1"), 0);
+
     if (failures) {
         fprintf(stderr, "%d failed\n", failures);
         return 1;

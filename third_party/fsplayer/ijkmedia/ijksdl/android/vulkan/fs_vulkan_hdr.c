@@ -33,6 +33,13 @@ const char *fs_vulkan_format_name(int format)
     }
 }
 
+int fs_vulkan_hdr_requested(int field_value, int option_present, const char *option_value)
+{
+    if (option_present)
+        return option_value && option_value[0] == '1' && option_value[1] == '\0';
+    return field_value ? 1 : 0;
+}
+
 const char *fs_vulkan_colorspace_name(int color_space)
 {
     switch (color_space) {
