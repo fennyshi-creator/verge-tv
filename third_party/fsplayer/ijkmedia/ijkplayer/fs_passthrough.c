@@ -430,18 +430,39 @@ int fs_passthrough_open_order(int encoding, int joc, int allow_pcm_carrier,
     if (!out || cap <= 0 || encoding == 0)
         return 0;
     (void) joc;
+    (void) allow_pcm_carrier;
     if (encoding == FS_ENCODING_AC3) {
         out[0] = FS_ENCODING_AC3;
         return 1;
     }
     if (encoding != FS_ENCODING_E_AC3 && encoding != FS_ENCODING_E_AC3_JOC)
         return 0;
-    /* Path A (ENCODING_E_AC3 / JOC, raw syncframes) killed the Dune. */
+    /* Path A (ENCODING_E_AC3 / JOC, raw syncframes) killed the Dune.
+     * Do not queue the 4× PCM carrier after IEC61937 is rejected. */
     out[0] = FS_ENCODING_IEC61937;
-    if (!allow_pcm_carrier || cap < 2)
-        return 1;
-    out[1] = FS_ENCODING_IEC61937_PCM;
-    return 2;
+    return 1;
+}
+
+FsEncodedOpenFailure fs_encoded_open_failure(int codec_id, int source_channels,
+                                            int verified_iec)
+{
+    FsEncodedOpenFailure d;
+    int channels = source_channels > 0 ? source_channels : 2;
+
+    d.stop = 0;
+    d.pcm_channels = 2;
+    d.stereo_on_failure = 0;
+    if (codec_id == FS_CODEC_ID_EAC3 && verified_iec) {
+        d.stop = 1;
+        d.pcm_channels = 0;
+        return d;
+    }
+    if (codec_id == FS_CODEC_ID_EAC3) {
+        d.pcm_channels = channels;
+        d.stereo_on_failure = channels > 2;
+        return d;
+    }
+    return d;
 }
 
 FsPassthroughDecision fs_passthrough_decide(

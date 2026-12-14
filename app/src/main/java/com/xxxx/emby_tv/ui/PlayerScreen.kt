@@ -307,7 +307,7 @@ fun PlayerScreen(
     var restoreButton by remember { mutableIntStateOf(-1) }
     var episodeStrip by remember { mutableStateOf(false) }
     var seriesEpisodes by remember { mutableStateOf<List<BaseItemDto>>(emptyList()) }
-    var dismissNextEpisode by remember { mutableStateOf(false) }
+    var dismissNextEpisode by remember(mediaId) { mutableStateOf(false) }
     var hasPlayed by remember { mutableStateOf(false) }
     var seekTarget by remember { mutableStateOf<Long?>(null) }
     var seekOrigin by remember { mutableLongStateOf(0L) }
@@ -377,6 +377,7 @@ fun PlayerScreen(
     var introStartMs by remember { mutableStateOf<Long?>(null) }
     var introEndMs by remember { mutableStateOf<Long?>(null) }
     var showSkipIntroButton by remember { mutableStateOf(false) }
+    var skipIntroHeldOff by remember(mediaId) { mutableStateOf(false) }
     var autoSkipIntro by remember { mutableStateOf(preferencesManager.autoSkipIntro) }
     var hasAutoSkipped by remember { mutableStateOf(false) }
 
@@ -1669,30 +1670,30 @@ fun PlayerScreen(
         }
     }
 
-    // 片头检测和自动跳过逻辑
+    // 片头检测和自动跳过。没有片头标记时不发明时间，按钮不会出现。
     LaunchedEffect(isPlaying, position, introStartMs, introEndMs, autoSkipIntro, hasAutoSkipped) {
-        if (introStartMs != null && introEndMs != null && isPlaying) {
-            // 检查是否在片头范围内
-            val inIntroRange = position >= introStartMs!! && position < introEndMs!!
-
-            if (inIntroRange) {
-                // 如果启用了自动跳过且还未跳过，则自动跳过
-                if (autoSkipIntro && !hasAutoSkipped) {
-                    player.seekTo(introEndMs!!)
-                    hasAutoSkipped = true
-                    showSkipIntroButton = false
-                } else if (!autoSkipIntro) {
-                    // 如果未启用自动跳过，显示跳过按钮
-                    showSkipIntroButton = true
-                }
-            } else {
-                // 不在片头范围内，隐藏跳过按钮
-                if (position >= introEndMs!!) {
-                    showSkipIntroButton = false
-                }
-            }
-        } else {
+        val start = introStartMs
+        val end = introEndMs
+        if (start == null || end == null) {
             showSkipIntroButton = false
+            return@LaunchedEffect
+        }
+        val inIntroRange = position >= start && position < end
+        if (!inIntroRange) {
+            showSkipIntroButton = false
+            skipIntroHeldOff = false
+            return@LaunchedEffect
+        }
+        if (!isPlaying) {
+            showSkipIntroButton = false
+            return@LaunchedEffect
+        }
+        if (autoSkipIntro && !hasAutoSkipped) {
+            player.seekTo(end)
+            hasAutoSkipped = true
+            showSkipIntroButton = false
+        } else if (!autoSkipIntro && !skipIntroHeldOff) {
+            showSkipIntroButton = true
         }
     }
 
@@ -2006,14 +2007,19 @@ fun PlayerScreen(
     }
 
     val shownPosition = seekTarget ?: position
-    val nextEpisode = seriesEpisodes.getOrNull(seriesEpisodes.indexOfFirst { it.id == mediaId } + 1)
+    val nextEpisode = com.xxxx.emby_tv.util.SeasonEpisodeList.nextAfter(seriesEpisodes, mediaId)
     val nextPromptAt = com.xxxx.emby_tv.ui.components.nextEpisodePromptMs(
         duration,
         media.mediaSources?.firstOrNull { it.id == currentMediaSourceId }?.chapters
             ?: media.mediaSources?.firstOrNull()?.chapters,
     )
-    val showNextEpisode = nextEpisode != null && !dismissNextEpisode && duration > 0L &&
-        shownPosition >= nextPromptAt && !episodeStrip
+    // Countdown expiry returns null: hide the card, keep this episode, do not start the next one.
+    val nextCountdown = com.xxxx.emby_tv.ui.components.nextEpisodeCountdownSec(
+        duration,
+        shownPosition,
+        nextPromptAt,
+    )
+    val showNextEpisode = nextEpisode != null && !dismissNextEpisode && nextCountdown != null && !episodeStrip
 
     LaunchedEffect(chromeVisible, playerSheet, chromeTick, chromeHold, userPaused, episodeStrip, seekFeedback) {
         if (!chromeVisible || userPaused || seekFeedback || episodeStrip ||
@@ -2062,7 +2068,10 @@ fun PlayerScreen(
                         showResumeButtons = false
                         resumeButtonsShownOnce = true
                     }
-                    showSkipIntroButton -> showSkipIntroButton = false
+                    showSkipIntroButton -> {
+                        showSkipIntroButton = false
+                        skipIntroHeldOff = true
+                    }
                     else -> hideOverlay()
                 }
             }
@@ -2078,8 +2087,8 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(episodeStrip, playerSheet, showResumeButtons) {
-        if (episodeStrip || showResumeButtons ||
+    LaunchedEffect(episodeStrip, playerSheet, showResumeButtons, showNextEpisode, showSkipIntroButton) {
+        if (episodeStrip || showResumeButtons || showNextEpisode || showSkipIntroButton ||
             playerSheet != com.xxxx.emby_tv.ui.components.PlayerSheet.None
         ) {
             return@LaunchedEffect
@@ -2125,6 +2134,8 @@ fun PlayerScreen(
                         resumePrompt = showResumeButtons && playbackPositionTicks > 0,
                         seeking = seekFeedback,
                         menuFocused = menuFocused,
+                        nextEpisodePrompt = showNextEpisode,
+                        skipIntro = showSkipIntroButton && introEndMs != null && !showResumeButtons,
                     ),
                     remoteKey(event),
                     remotePhase(event),
@@ -2154,6 +2165,17 @@ fun PlayerScreen(
                         }
                     }
                     RemoteCommand.HideOverlay -> hideOverlay()
+                    RemoteCommand.PlayNextEpisode -> {
+                        if (okLatch.consume(KeyPhase.Up)) nextEpisode?.let(onNavigateToPlayer)
+                    }
+                    RemoteCommand.SkipIntro -> {
+                        val end = introEndMs
+                        if (okLatch.consume(KeyPhase.Up) && end != null) {
+                            skipIntroHeldOff = true
+                            showSkipIntroButton = false
+                            player.seekTo(end)
+                        }
+                    }
                 }
                 true
             }
@@ -2374,10 +2396,12 @@ fun PlayerScreen(
                 SkipIntroButton(
                     introEndMs = introEndMs!!,
                     onSkip = {
+                        skipIntroHeldOff = true
                         showSkipIntroButton = false
                         player.seekTo(introEndMs!!)
                     },
                     onTimeout = {
+                        skipIntroHeldOff = true
                         showSkipIntroButton = false
                     },
                     countdownSeconds = 5
@@ -2451,7 +2475,7 @@ fun PlayerScreen(
             NextEpisodeCard(
                 visible = showNextEpisode,
                 episode = nextEpisode,
-                countdownSec = ((duration - shownPosition) / 1000L).toInt().coerceAtLeast(0),
+                countdownSec = nextCountdown ?: 0,
                 onPlay = { nextEpisode?.let(onNavigateToPlayer) },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = if (chromeVisible) 120.dp else 28.dp),
             )

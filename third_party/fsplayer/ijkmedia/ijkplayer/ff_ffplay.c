@@ -4428,6 +4428,7 @@ static int audio_open(FFPlayer *opaque, AVChannelLayout *wanted_channel_layout, 
     static const int next_sample_rates[] = {0, 44100, 48000, 96000, 192000};
     int next_sample_rate_idx = FF_ARRAY_ELEMS(next_sample_rates) - 1;
     int wanted_nb_channels = wanted_channel_layout->nb_channels;
+    int stereo_if_multichannel_fails = 0;
     
     env = SDL_getenv("SDL_AUDIO_CHANNELS");
     if (env) {
@@ -4488,9 +4489,10 @@ static int audio_open(FFPlayer *opaque, AVChannelLayout *wanted_channel_layout, 
         int opened = 0;
         int opened_encoding = 0;
         int ti;
+        /* IEC61937 only. A rejected open decodes; it does not pack bursts into PCM. */
         norder = fs_passthrough_open_order(ffp->audio_passthrough_encoding,
                                            ffp->audio_passthrough_joc,
-                                           verge_vendor_verified_iec_device() ? 0 : 1,
+                                           0,
                                            order, 2);
         memset(&pt_spec, 0, sizeof(pt_spec));
         if (pt_wanted.freq != 32000 && pt_wanted.freq != 44100 && pt_wanted.freq != 48000)
@@ -4603,29 +4605,40 @@ static int audio_open(FFPlayer *opaque, AVChannelLayout *wanted_channel_layout, 
                 return pt_spec.size > 0 ? (int) pt_spec.size : 65536;
             }
         }
-        ffp->audio_passthrough_on = 0;
-        ffp->audio_passthrough_encoding = 0;
-        ffp->audio_passthrough_fallback = 1;
-        if (verge_vendor_verified_iec_device() &&
-            (ffp->audio_open_codec_id == AV_CODEC_ID_EAC3)) {
-            ffp->iec_passthrough_refused = 1;
-            fs_passthrough_log_line("audio passthrough unavailable profile=verified reason=iec13-open-failed");
-            return -1;
-        }
-        av_log(NULL, AV_LOG_WARNING,
-               "audio passthrough rejected; decoding to stereo PCM\n");
-        fs_passthrough_log_line("audio format switch to pcm reason=iec-open-rejected");
-        /*
-         * A 5.1 PCM AudioTrack open hangs some Android TV HALs. Passthrough
-         * was the multichannel path. The decode fallback stays stereo so
-         * prepare can finish and the picture stays up. AAC never comes
-         * through this branch.
-         */
-        if (wanted_nb_channels > 2) {
-            wanted_nb_channels = 2;
-            wanted_spec.channels = 2;
-            av_channel_layout_uninit(wanted_channel_layout);
-            av_channel_layout_default(wanted_channel_layout, 2);
+        {
+            FsEncodedOpenFailure failed = fs_encoded_open_failure(
+                ffp->audio_open_codec_id, wanted_nb_channels,
+                verge_vendor_verified_iec_device());
+            char line[200];
+            ffp->audio_passthrough_on = 0;
+            ffp->audio_passthrough_encoding = 0;
+            ffp->audio_passthrough_fallback = 1;
+            if (failed.stop) {
+                ffp->iec_passthrough_refused = 1;
+                fs_passthrough_log_line("audio passthrough unavailable profile=verified reason=iec13-open-failed");
+                return -1;
+            }
+            if (failed.pcm_channels > 0 && failed.pcm_channels != wanted_nb_channels) {
+                wanted_nb_channels = failed.pcm_channels;
+                wanted_spec.channels = failed.pcm_channels;
+                av_channel_layout_uninit(wanted_channel_layout);
+                av_channel_layout_default(wanted_channel_layout, failed.pcm_channels);
+            }
+            stereo_if_multichannel_fails = failed.stereo_on_failure;
+            if (ffp->audio_open_codec_id == AV_CODEC_ID_EAC3) {
+                av_log(NULL, AV_LOG_WARNING,
+                       "audio passthrough rejected; decoding to %d-channel PCM\n",
+                       wanted_nb_channels);
+                snprintf(line, sizeof(line),
+                         "audio format switch to pcm reason=iec-open-rejected channels=%d",
+                         wanted_nb_channels);
+            } else {
+                av_log(NULL, AV_LOG_WARNING,
+                       "audio passthrough rejected; decoding to stereo PCM\n");
+                snprintf(line, sizeof(line),
+                         "audio format switch to pcm reason=iec-open-rejected");
+            }
+            fs_passthrough_log_line(line);
         }
     }
     if (ffp->aac_ac3 && fs_speed_is_one(ffp) &&
@@ -4684,7 +4697,18 @@ static int audio_open(FFPlayer *opaque, AVChannelLayout *wanted_channel_layout, 
             return -1;
         av_log(NULL, AV_LOG_WARNING, "SDL_OpenAudio (%d channels, %d Hz)\n",
                wanted_spec.channels, wanted_spec.freq);
-        wanted_spec.channels = next_nb_channels[FFMIN(7, wanted_spec.channels)];
+        if (stereo_if_multichannel_fails && wanted_spec.channels > 2) {
+            char line[160];
+            snprintf(line, sizeof(line),
+                     "audio pcm channels=%d rejected fallback=stereo",
+                     wanted_spec.channels);
+            fs_passthrough_log_line(line);
+            wanted_nb_channels = 2;
+            wanted_spec.channels = 2;
+            stereo_if_multichannel_fails = 0;
+        } else {
+            wanted_spec.channels = next_nb_channels[FFMIN(7, wanted_spec.channels)];
+        }
         if (!wanted_spec.channels) {
             wanted_spec.freq = next_sample_rates[next_sample_rate_idx--];
             wanted_spec.channels = wanted_nb_channels;
