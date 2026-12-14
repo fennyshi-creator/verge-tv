@@ -6,17 +6,43 @@
  * It is not a playback setting and it is not the Dune/Realtek allowlist.
  * verge_vulkan_fallback_clear() drops it. Process exit drops it.
  * Nothing here is written to SharedPreferences.
+ *
+ * VK_ERROR_SURFACE_LOST_KHR while the window is being torn down is not this
+ * memory. Leaving playback calls setSurface(null), the surface goes away, and
+ * the next play has a new window. That loss must not force OpenGL until the
+ * process is killed. Device lost and creation failure still do.
  */
 
 int verge_vulkan_fallback_failed(void);
 void verge_vulkan_fallback_mark(void);
 void verge_vulkan_fallback_clear(void);
 
+/* VK_ERROR_SURFACE_LOST_KHR. The window is gone. Not device lost. */
+#define VERGE_VK_ERROR_SURFACE_LOST_KHR (-1000000000)
+int verge_vulkan_result_is_surface_lost(int result);
+
+/*
+ * Record a surface-lost for later plays. Returns 1 when later plays should
+ * use OpenGL. Returns 0 when playback exit is already in progress: the loss
+ * is not stored. A real failure already stored stays stored.
+ */
+int verge_vulkan_fallback_note_surface_lost(void);
+
+/*
+ * Call before the native window is released on setSurface(null).
+ * Returns 1 when a surface-lost memory was dropped. A real failure stays.
+ */
+int verge_vulkan_fallback_begin_surface_exit(void);
+
+/* Call when a new window is attached, so a later in-play loss can be stored. */
+void verge_vulkan_fallback_end_surface_exit(void);
+
 /*
  * Present backend only. vendor_gles is the unchanged Dune/Realtek allowlist.
  * old_platform is a separate preselection (Android 7 and older, MT5891, or MT8696).
  * A remembered Vulkan failure also selects OpenGL. None of these rewrite
- * the allowlist, and a failure never sends the process back to Vulkan.
+ * the allowlist. A real failure stays for the process. A surface lost only
+ * while leaving playback does not.
  */
 int verge_vout_use_gles(int vendor_gles, int vulkan_failed, int old_platform);
 
@@ -39,7 +65,9 @@ int verge_vulkan_platform_is_old_device(void);
 /*
  * VK_SUCCESS (0), VK_SUBOPTIMAL_KHR, and VK_ERROR_OUT_OF_DATE_KHR are not
  * fatal. Out-of-date and suboptimal already rebuild the swapchain.
- * Other negative Vulkan results are a failed present or swapchain.
+ * Other negative Vulkan results fail this present or swapchain.
+ * Surface lost is fatal for that frame. It poisons the process only when
+ * playback is not already leaving the window. See note_surface_lost.
  */
 int verge_vulkan_result_is_fatal(int result);
 

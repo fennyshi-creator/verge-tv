@@ -162,6 +162,8 @@ struct FSVulkanRenderer {
     int surface_ready;
     int swapchain_dirty;    /* 需要（下一帧安全点）重建 surface/swapchain，例如 surface 尺寸变了或 acquire/present 返回 OUT_OF_DATE/SUBOPTIMAL */
     int output_failed;      /* fatal present or repeated swapchain rebuild; not OUT_OF_DATE */
+    int output_fail_result; /* Vulkan result that set output_failed. 0 if none. */
+    int surface_teardown;   /* set before the window is released on the way out of playback */
     int rebuild_failures;
 
     /* ---- MediaCodec 零拷贝通路（VK_ANDROID_external_memory_android_hardware_buffer）---- */
@@ -610,9 +612,10 @@ static void log_swapchain_choice(FSVulkanRenderer *r, const char *result, const 
 {
     char line[320];
     snprintf(line, sizeof(line),
-             "hdr-output vulkan result=%s reason=%s format=%s(%d) colorspace=%s(%d) hint=%s",
+             "hdr-output vulkan result=%s reason=%s requested=%d format=%s(%d) colorspace=%s(%d) hint=%s",
              result ? result : "sdr",
              reason ? reason : "unknown",
+             r->hdr_output_requested ? 1 : 0,
              fs_vulkan_format_name((int) r->swapchain_format), (int) r->swapchain_format,
              fs_vulkan_colorspace_name(r->swapchain_color_space), r->swapchain_color_space,
              hint ? hint : "none");
@@ -1644,14 +1647,21 @@ int fs_vulkan_renderer_set_surface(FSVulkanRenderer *r, ANativeWindow *window)
     if (!r)
         return -1;
 
-    if (r->window == window && r->surface_ready)
-        return 0;
-
-    r->window = window;
     if (!window) {
+        /* The vout sets this before ANativeWindow_release. Set it again so a
+         * null window from any caller still treats the following SURFACE_LOST
+         * as leaving playback, not as a broken Vulkan device. */
+        __atomic_store_n(&r->surface_teardown, 1, __ATOMIC_RELEASE);
+        r->window = NULL;
         r->surface_ready = 0;
         return 0;
     }
+
+    if (r->window == window && r->surface_ready)
+        return 0;
+
+    __atomic_store_n(&r->surface_teardown, 0, __ATOMIC_RELEASE);
+    r->window = window;
 
     if (create_surface_swapchain(r) != VK_SUCCESS)
         return -1;
@@ -2608,20 +2618,32 @@ void fs_vulkan_renderer_set_color_adjust(FSVulkanRenderer *r,
     r->color_adjust_on  = (brightness != 1.0f || saturation != 1.0f || contrast != 1.0f);
 }
 
-/* 1 asks the next swapchain for HDR10 ST2084. A failed create stays on 8-bit. */
+/* 1 asks the next swapchain for HDR10 ST2084. A failed create stays on 8-bit.
+ * A later 1, after an 8-bit swapchain already exists, marks it dirty so the
+ * next frame rebuilds HDR10. The same value again does not rebuild. */
 void fs_vulkan_renderer_set_hdr_output(FSVulkanRenderer *r, int enable)
 {
     int want;
+    int changed;
+    int rebuild = 0;
+    char line[160];
     if (!r)
         return;
     want = enable ? 1 : 0;
-    if (r->hdr_output_requested == want)
-        return;
-    r->hdr_output_requested = want;
-    r->hdr_output_gave_up = 0;
-    r->hdr_fallback_reason[0] = '\0';
-    if (r->surface_ready)
-        r->swapchain_dirty = 1;
+    changed = r->hdr_output_requested != want;
+    if (changed) {
+        r->hdr_output_requested = want;
+        r->hdr_output_gave_up = 0;
+        r->hdr_fallback_reason[0] = '\0';
+        if (r->surface_ready) {
+            r->swapchain_dirty = 1;
+            rebuild = 1;
+        }
+    }
+    snprintf(line, sizeof(line),
+             "hdr-output vulkan push requested=%d changed=%d surface=%d rebuild=%d",
+             want, changed ? 1 : 0, r->surface_ready ? 1 : 0, rebuild);
+    fs_vulkan_note(line);
 }
 
 /*
@@ -2700,11 +2722,56 @@ int fs_vulkan_renderer_take_snapshot(FSVulkanRenderer *r, int type,
 
 static void mark_output_failed(FSVulkanRenderer *r, const char *where, int result)
 {
-    char line[160];
-    if (!r || r->output_failed)
+    char line[192];
+    int exiting;
+    int poison;
+    if (!r)
         return;
+    if (r->output_failed) {
+        /* A surface lost remembered first must not hide a later device loss. */
+        if (verge_vulkan_result_is_surface_lost(r->output_fail_result) &&
+            verge_vulkan_result_is_fatal(result) &&
+            !verge_vulkan_result_is_surface_lost(result)) {
+            verge_vulkan_fallback_mark();
+            r->output_fail_result = result;
+            snprintf(line, sizeof(line),
+                     "video-output vulkan %s failed result=%d process-fallback=1",
+                     where ? where : "present", result);
+            fs_passthrough_log_line(line);
+        }
+        return;
+    }
+    if (verge_vulkan_result_is_surface_lost(result)) {
+        exiting = __atomic_load_n(&r->surface_teardown, __ATOMIC_ACQUIRE);
+        poison = verge_vulkan_fallback_note_surface_lost();
+        /*
+         * Exit already started, or this loss was refused because the window
+         * is being released. Do not remember it for the next play.
+         */
+        if (exiting || !poison) {
+            if (!verge_vulkan_fallback_failed()) {
+                snprintf(line, sizeof(line),
+                         "video-output vulkan surface-lost ignored process-fallback=0 reason=exit result=%d",
+                         result);
+                fs_passthrough_log_line(line);
+            }
+            return;
+        }
+        r->output_failed = 1;
+        r->output_fail_result = result;
+        snprintf(line, sizeof(line),
+                 "video-output vulkan %s failed result=%d process-fallback=1",
+                 where ? where : "present", result);
+        fs_passthrough_log_line(line);
+        return;
+    }
+    if (!verge_vulkan_result_is_fatal(result))
+        return;
+    verge_vulkan_fallback_mark();
     r->output_failed = 1;
-    snprintf(line, sizeof(line), "video-output vulkan %s failed result=%d",
+    r->output_fail_result = result;
+    snprintf(line, sizeof(line),
+             "video-output vulkan %s failed result=%d process-fallback=1",
              where ? where : "present", result);
     fs_passthrough_log_line(line);
 }
@@ -2883,13 +2950,14 @@ static int draw_and_present(FSVulkanRenderer *r, VkPipeline pipeline,
         /* 显示引擎要求重建交换链：下一帧安全点重建 */
         r->swapchain_dirty = 1;
     } else if (verge_vulkan_result_is_fatal((int)preset)) {
-        if (r->hdr_swapchain_active) {
+        mark_output_failed(r, "present", (int)preset);
+        if (r->output_failed && r->hdr_swapchain_active &&
+            !verge_vulkan_result_is_surface_lost((int) preset)) {
             char line[128];
             snprintf(line, sizeof(line),
                      "hdr-output vulkan result=hdr10 reason=present-failed vk=%d", (int) preset);
             fs_vulkan_note(line);
         }
-        mark_output_failed(r, "present", (int)preset);
         present_failed = 1;
     }
 
@@ -3581,6 +3649,18 @@ int fs_vulkan_renderer_get_allow_hdr_display(FSVulkanRenderer *r)
 int fs_vulkan_renderer_output_failed(FSVulkanRenderer *r)
 {
     return r && r->output_failed ? 1 : 0;
+}
+
+int fs_vulkan_renderer_output_fail_result(FSVulkanRenderer *r)
+{
+    return r ? r->output_fail_result : 0;
+}
+
+void fs_vulkan_renderer_begin_surface_teardown(FSVulkanRenderer *r)
+{
+    if (!r)
+        return;
+    __atomic_store_n(&r->surface_teardown, 1, __ATOMIC_RELEASE);
 }
 
 void fs_vulkan_renderer_set_scaling_mode(FSVulkanRenderer *r, int mode)

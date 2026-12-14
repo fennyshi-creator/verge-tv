@@ -34,6 +34,7 @@
 #include "ijksdl/android/android_audiotrack.h"
 #include "ijksdl/android/verge_vendor.h"
 #include "ijksdl/android/verge_vulkan_fallback.h"
+#include "ijksdl/android/vulkan/fs_vulkan_hdr.h"
 
 IjkMediaPlayer *ijkmp_android_create(int(*msg_loop)(void*))
 {
@@ -116,11 +117,42 @@ fail:
     return NULL;
 }
 
+/*
+ * setOption only writes the player dictionary. prepare copies it onto
+ * vulkan_hdr_output. setSurface runs before prepare, so read the dictionary
+ * here and store the field before the renderer creates the swapchain.
+ */
+static void ijkmp_apply_recorded_vulkan_hdr(FFPlayer *ffp)
+{
+    AVDictionaryEntry *entry;
+    int requested;
+    char line[128];
+    if (!ffp)
+        return;
+    entry = av_dict_get(ffp->player_opts, "vulkan-hdr-output", NULL, 0);
+    requested = fs_vulkan_hdr_requested(ffp->vulkan_hdr_output,
+                                        entry != NULL,
+                                        entry ? entry->value : NULL);
+    ffp->vulkan_hdr_output = requested;
+    snprintf(line, sizeof(line),
+             "hdr-output vulkan field=%d source=%s",
+             requested, entry ? "option" : "player");
+    fs_passthrough_log_line(line);
+}
+
+void ijkmp_android_push_vulkan_hdr_output(FFPlayer *ffp)
+{
+    if (!ffp || !ffp->vout)
+        return;
+    SDL_VoutAndroid_SetVulkanHdrOutput(ffp->vout, ffp->vulkan_hdr_output ? 1 : 0);
+}
+
 void ijkmp_android_set_surface_l(JNIEnv *env, IjkMediaPlayer *mp, jobject android_surface)
 {
     if (!mp || !mp->ffplayer || !mp->ffplayer->vout)
         return;
 
+    ijkmp_apply_recorded_vulkan_hdr(mp->ffplayer);
     SDL_VoutAndroid_SetHdrWindowOutput(mp->ffplayer->vout, mp->ffplayer->hdr_window_output);
     SDL_VoutAndroid_SetVulkanHdrOutput(mp->ffplayer->vout, mp->ffplayer->vulkan_hdr_output);
     SDL_VoutAndroid_SetAndroidSurface(env, mp->ffplayer->vout, android_surface);

@@ -129,8 +129,13 @@ void fs_vulkan_renderer_get_color_adjust(FSVulkanRenderer *r, float *brightness,
 void fs_vulkan_renderer_get_background_color(FSVulkanRenderer *r, int *red, int *green, int *blue);
 void fs_vulkan_renderer_get_background_blur(FSVulkanRenderer *r, int *iterations, float *sigma);
 int  fs_vulkan_renderer_get_allow_hdr_display(FSVulkanRenderer *r);
-/* 1 after a fatal present or repeated swapchain rebuild. Not set for OUT_OF_DATE. */
+/* 1 after a fatal present or repeated swapchain rebuild. Not set for OUT_OF_DATE.
+ * Not set for VK_ERROR_SURFACE_LOST_KHR while the window is being released. */
 int  fs_vulkan_renderer_output_failed(FSVulkanRenderer *r);
+/* Vulkan result stored with output_failed. 0 when that flag is clear. */
+int  fs_vulkan_renderer_output_fail_result(FSVulkanRenderer *r);
+/* Call before ANativeWindow_release on the way out of playback. */
+void fs_vulkan_renderer_begin_surface_teardown(FSVulkanRenderer *r);
 
 /*
  * 渲染一帧 YUV 画面。

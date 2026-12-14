@@ -25,6 +25,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include <jni.h>
 #include <android/native_window_jni.h>
 #include "verge_vulkan_fallback.h"
@@ -335,7 +336,11 @@ static int vout_fallback_to_gles_l(SDL_Vout *vout, const char *reason)
     if (opaque->native_window)
         fs_gles_renderer_set_surface(gles, opaque->native_window);
 
-    verge_vulkan_fallback_mark();
+    /* A surface lost while leaving playback must not stick for the process.
+     * Switching this play to OpenGL is still a real renderer replacement when
+     * the reason is something else. */
+    if (!reason || strcmp(reason, "vulkan-surface-lost") != 0)
+        verge_vulkan_fallback_mark();
     snprintf(line, sizeof(line),
              "video-output request backend=gles3 reason=%s stage=fallback",
              reason ? reason : "vulkan");
@@ -346,6 +351,7 @@ static int vout_fallback_to_gles_l(SDL_Vout *vout, const char *reason)
 
 static void vout_note_vulkan_failure(SDL_Vout_Opaque *opaque, const AVFrame *frame)
 {
+    int result;
     if (!opaque || opaque->gles || !opaque->renderer || opaque->fallback_reason)
         return;
     if (!fs_vulkan_renderer_output_failed(opaque->renderer))
@@ -355,7 +361,21 @@ static void vout_note_vulkan_failure(SDL_Vout_Opaque *opaque, const AVFrame *fra
      * reader would pull the decoder surface out from under this play. Remember
      * the failure and use OpenGL when the next player is created. Software
      * frames have no decoder surface, so this same frame can be drawn again.
+     *
+     * Surface lost is not upgraded here. Exit drops that memory. A device
+     * lost was already stored by the renderer.
      */
+    result = fs_vulkan_renderer_output_fail_result(opaque->renderer);
+    if (verge_vulkan_result_is_surface_lost(result)) {
+        opaque->fallback_reason = "vulkan-surface-lost";
+        if (frame && frame->format == AV_PIX_FMT_MEDIACODEC) {
+            fs_passthrough_log_line(
+                "video-output vulkan surface-lost during playback; hardware surface stays until this play ends");
+            return;
+        }
+        opaque->fallback_pending = 1;
+        return;
+    }
     verge_vulkan_fallback_mark();
     opaque->fallback_reason = "vulkan-present";
     if (frame && frame->format == AV_PIX_FMT_MEDIACODEC) {
@@ -513,6 +533,22 @@ void SDL_VoutAndroid_SetAndroidSurface(JNIEnv *env, SDL_Vout *vout, jobject andr
 
     SDL_LockMutex(vout->mutex);
     SDL_Vout_Opaque *opaque = vout->opaque;
+
+    /*
+     * setSurface(null) releases the window, and the render thread can still
+     * be inside vkAcquireNextImageKHR. Mark teardown first so SURFACE_LOST
+     * from that acquire is not kept for the next play. A new window clears it.
+     */
+    if (!android_surface) {
+        if (opaque->renderer && !opaque->gles)
+            fs_vulkan_renderer_begin_surface_teardown(opaque->renderer);
+        if (verge_vulkan_fallback_begin_surface_exit()) {
+            fs_passthrough_log_line(
+                "video-output vulkan surface-lost ignored process-fallback=0 reason=exit result=-1000000000");
+        }
+    } else {
+        verge_vulkan_fallback_end_surface_exit();
+    }
 
     if (opaque->native_window) {
         ANativeWindow_release(opaque->native_window);
