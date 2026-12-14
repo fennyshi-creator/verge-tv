@@ -272,7 +272,7 @@ class HdrOutputPlanTest {
     }
 
     @Test
-    fun xiaomiHdrTvKeepsVulkanAndRequestsHdr10() {
+    fun xiaomiHdrTvUsesTheOpenGlWindow() {
         val choice = HdrOutputPlan.choose(
             manualOn = false,
             sourceHdr = true,
@@ -286,16 +286,19 @@ class HdrOutputPlanTest {
         assertFalse(choice.mapHdrToSdr)
         assertFalse(choice.requestHardwareSdr)
         assertFalse(choice.softwareVideo)
-        assertFalse(choice.windowSurface)
-        assertTrue(choice.vulkanHdr)
-        val line = HdrOutputPlan.planLine(choice, "hdr-tv")
-        assertTrue(line.startsWith("hdr-output vulkan plan result=choose "))
-        assertTrue(line.contains("reason=hdr-tv"))
-        assertTrue(line.contains("window=false"))
+        assertTrue(choice.windowSurface)
+        assertFalse(choice.vulkanHdr)
+        val line = HdrOutputPlan.planLine(choice, "hdr-display", "hdr", "hdr-tv")
+        assertTrue(line.startsWith("hdr-output route result=window "))
+        assertTrue(line.contains("reason=hdr-display"))
+        assertTrue(line.contains("source=hdr"))
+        assertTrue(line.contains("display=hdr-tv"))
+        assertTrue(line.contains("direct=true"))
+        assertTrue(line.contains("vulkan=false"))
     }
 
     @Test
-    fun sonyHdrTvWithTheSwitchOffDoesNotOpenTheWindow() {
+    fun sonyHdrTvWithTheSwitchOffOpensTheWindow() {
         val choice = HdrOutputPlan.choose(
             manualOn = false,
             sourceHdr = true,
@@ -304,8 +307,8 @@ class HdrOutputPlanTest {
             hardwareRequestAvailable = true,
             displayClearHdr = true,
         )
-        assertTrue(choice.vulkanHdr)
-        assertFalse(choice.windowSurface)
+        assertFalse(choice.vulkanHdr)
+        assertTrue(choice.windowSurface)
         assertFalse(choice.mapHdrToSdr)
         assertFalse(choice.softwareVideo)
     }
@@ -356,7 +359,34 @@ class HdrOutputPlanTest {
             sourcePq = false,
         )
         assertFalse(choice.vulkanHdr)
+        assertTrue(choice.windowSurface)
+    }
+
+    @Test
+    fun sdrOnAnHdrTvStaysOnGles() {
+        val choice = HdrOutputPlan.choose(
+            manualOn = false,
+            sourceHdr = false,
+            vendorGles = false,
+            api = 31,
+            hardwareRequestAvailable = true,
+            displayClearHdr = true,
+            sourcePq = false,
+        )
         assertFalse(choice.windowSurface)
+        assertFalse(choice.vulkanHdr)
+        assertEquals(HdrMap.SDR, choice.mode)
+        val line = HdrOutputPlan.planLine(choice, "sdr-source", "sdr", "hdr-tv")
+        assertTrue(line.contains("result=gles"))
+        assertTrue(line.contains("direct=false"))
+    }
+
+    @Test
+    fun unknownOpenMetadataIsNotLabeledSdr() {
+        assertEquals("unknown", HdrOutputPlan.openSource(null, null, "unknown", null))
+        assertEquals("unknown", HdrOutputPlan.openSource("unknown", "unknown", "unknown", null))
+        assertEquals("hdr", HdrOutputPlan.openSource(null, null, "smpte2084", null))
+        assertEquals("sdr", HdrOutputPlan.openSource(null, null, "bt709", null))
     }
 
     @Test

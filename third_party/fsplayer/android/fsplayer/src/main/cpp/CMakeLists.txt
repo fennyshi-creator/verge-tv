@@ -141,6 +141,8 @@ set(OPUS_LIB      ${UNI_DIR}/opus/opus-${ARCH}/lib/libopus.a)
 set(UAVS3D_LIB    ${UNI_DIR}/uavs3d/uavs3d-${ARCH}/lib/libuavs3d.a)
 set(XML2_LIB      ${UNI_DIR}/xml2/xml2-${ARCH}/lib/libxml2.a)
 set(BLURAY_LIB    ${UNI_DIR}/bluray/bluray-${ARCH}/lib/libbluray.a)
+# Current libbluray.a calls libudfread. LGPL, same as the rest of this link.
+set(UDFREAD_LIB   ${UNI_DIR}/udfread/udfread-${ARCH}/lib/libudfread.a)
 # 不链 libdvdnav/libdvdread：它们是 GPL，会把 FFmpeg 从 LGPL 拉成 nonfree；
 # 预编译 product 里也不再有它们（ffconfig 的 auto-detect 只在探测到才启用）
 set(SMB2_LIB      ${UNI_DIR}/smb2/smb2-${ARCH}/lib/libsmb2.a)
@@ -166,6 +168,7 @@ target_link_libraries(fsplayer
     ${UAVS3D_LIB}
     ${XML2_LIB}
     ${BLURAY_LIB}
+    ${UDFREAD_LIB}
     ${OPENSSL_SSL}
     ${OPENSSL_CRYPTO}
     ${ASS_LIB}

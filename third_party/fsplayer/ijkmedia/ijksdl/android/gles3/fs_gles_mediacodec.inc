@@ -137,9 +137,26 @@ fail:
     mc_cleanup(r);
     return 0;
 }
+static void mc_drop_buffer(FSGLESRenderer *r, const AVFrame *f)
+{
+    if (!r || !f || !f->data[3] || f->data[3] == r->dropped_buffer)
+        return;
+    av_mediacodec_release_buffer((AVMediaCodecBuffer *)f->data[3], 0);
+    r->dropped_buffer = f->data[3];
+}
 static int mc_upload(FSGLESRenderer *r, const AVFrame *f)
 {
-    if (!r->mc_surface || r->mc_failed || !f->data[3])
+    if (!f || !f->data[3])
+        return -1;
+    /*
+     * A rejected frame still owns a MediaCodec output buffer. Leaving it
+     * held blocks the decoder, and the next title then opens with no picture.
+     */
+    if (r->mc_failed) {
+        mc_drop_buffer(r, f);
+        return -1;
+    }
+    if (!r->mc_surface)
         return -1;
     /* SurfaceTexture does not tone-map. Other HDR stays rejected so it keeps
      * the window surface. A 3840-wide PQ top-left encode at least 2072 tall,
@@ -176,6 +193,7 @@ static int mc_upload(FSGLESRenderer *r, const AVFrame *f)
                      failed);
             oes_fail_detail(r, "hdr-reject", f->width, f->height, detail);
         }
+        mc_drop_buffer(r, f);
         r->mc_failed = 1;
         return -1;
     }

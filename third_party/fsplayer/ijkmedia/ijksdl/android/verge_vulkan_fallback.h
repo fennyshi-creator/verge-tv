@@ -9,8 +9,9 @@
  *
  * VK_ERROR_SURFACE_LOST_KHR while the window is being torn down is not this
  * memory. Leaving playback calls setSurface(null), the surface goes away, and
- * the next play has a new window. That loss must not force OpenGL until the
- * process is killed. Device lost and creation failure still do.
+ * the next play has a new window. That loss must not force a route.
+ * The next player also clears a device-lost or creation failure, and
+ * OpenGL is the default either way.
  */
 
 int verge_vulkan_fallback_failed(void);
@@ -38,18 +39,29 @@ int verge_vulkan_fallback_begin_surface_exit(void);
 void verge_vulkan_fallback_end_surface_exit(void);
 
 /*
- * Present backend only. vendor_gles is the unchanged Dune/Realtek allowlist.
- * old_platform is a separate preselection (Android 7 and older, MT5891, or MT8696).
- * A remembered Vulkan failure also selects OpenGL. None of these rewrite
- * the allowlist. A real failure stays for the process. A surface lost only
- * while leaving playback does not.
+ * Present backend only. OpenGL is the default, including SDR, on every
+ * device that is not already covered by the two named reasons.
+ * vendor_gles is the unchanged Dune/Realtek allowlist.
+ * old_platform is Android 7 and older, MT5891, or MT8696.
+ * vulkan_failed is ignored: a previous play must not rename the next
+ * title's route. The next player clears that memory. None of this
+ * rewrites the allowlist.
  */
 int verge_vout_use_gles(int vendor_gles, int vulkan_failed, int old_platform);
 
+#define VERGE_VOUT_GLES_VENDOR 1
+#define VERGE_VOUT_GLES_OLD 2
+#define VERGE_VOUT_GLES_DEFAULT 3
+
+/* Reason for the OpenGL request. vulkan_failed does not change it. */
+int verge_vout_gles_reason(int vendor_gles, int vulkan_failed, int old_platform);
+const char *verge_vout_gles_reason_name(int reason);
+
 /*
- * 1 when this device should open OpenGL and never create Vulkan.
+ * 1 when this device is an old platform and the log reason is old-platform.
  * Android 7 is API 24-25; API 23 is older and has no platform Vulkan.
- * API 26 and newer stay on Vulkan unless a listed old SoC id is present.
+ * API 26 and newer are not old unless a listed SoC id is present.
+ * Old or not, video output still opens OpenGL. This flag only names the reason.
  * MT5891 and MT8696 are matched as their own ids, not as "Sony", "BRAVIA",
  * "Google", or "MediaTek". A longer id such as mt86965 is not MT8696.
  * This does not mean the device is on the Dune/Realtek allowlist.

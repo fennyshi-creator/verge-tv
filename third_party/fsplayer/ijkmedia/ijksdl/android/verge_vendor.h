@@ -7,7 +7,8 @@
  * Same rule as VendorVideoRoute in the app module.
  * Manufacturer Dune or Realtek skips Vulkan.
  * Hardware, board, or model skips Vulkan for rtd1619, realtek, tv794a,
- * mjolnir, or an exact "thor" board name. Other devices stay on Vulkan.
+ * mjolnir, or an exact "thor" board name. Sony and Xiaomi are not this
+ * list. Other devices still open OpenGL; they are not labeled vendor.
  */
 int verge_vendor_wants_gles(const char *hardware, const char *board_platform,
                             const char *manufacturer, const char *model);

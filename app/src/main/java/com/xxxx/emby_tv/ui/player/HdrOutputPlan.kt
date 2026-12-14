@@ -1,15 +1,16 @@
 package com.xxxx.emby_tv.ui.player
 
 /**
- * HDR-SDR off stays on hardware decode. On a non-GLES device, mapping on
- * prefers the API 31 color-transfer request and otherwise the shader.
- * GLES does not use that shader: software tonemap stutters and stayed black.
+ * OpenGL is the video output. Vulkan is not selected here.
+ * HDR-SDR off stays on hardware decode. Mapping on prefers the API 31
+ * color-transfer request and otherwise the shader. Vendor GLES does not
+ * use that shader: software tonemap stutters and stayed black.
  * A 3840-wide PQ top-left frame at least 2072 tall, with no static metadata,
- * uses hardware OES instead of the window surface, with the switch on or off.
+ * on a vendor device uses hardware OES instead of the window surface.
  *
- * A clear HDR TV, a PQ source, and the switch off keeps Vulkan and asks for
- * an HDR10 swapchain. That flag does not select the window surface or the
- * hdr_direct shader. Unknown or SDR displays leave it off.
+ * A confirmed HDR display, an HDR source, and the switch off uses the
+ * OpenGL hardware-decoder window. The decoder picture goes to the window.
+ * An SDR display, an unknown display, or the switch on does not.
  */
 object HdrOutputPlan {
     data class Choice(
@@ -35,7 +36,7 @@ object HdrOutputPlan {
         contentLightMaxCll: Int = 0,
         contentLightMaxFall: Int = 0,
         displayClearHdr: Boolean = false,
-        sourcePq: Boolean = true,
+        @Suppress("UNUSED_PARAMETER") sourcePq: Boolean = true,
     ): Choice {
         if (HdrVisibility.hardwareOes(
                 vendorGles,
@@ -67,22 +68,53 @@ object HdrOutputPlan {
         val shader = mode == HdrMap.SHADER
         val map = shader && !vendorGles
         val request = mode == HdrMap.HARDWARE
-        val window = vendorGles && sourceHdr && !map && !request
+        val vendorWindow = vendorGles && sourceHdr && !map && !request
+        val directWindow = !vendorGles && wantsDirectWindow(sourceHdr, displayClearHdr, manualOn)
         val applied = if (vendorGles && shader) HdrMap.DIRECT else mode
-        val vulkanHdr = displayClearHdr && sourcePq && sourceHdr && !manualOn && !vendorGles
         return Choice(
             mode = applied,
             mapHdrToSdr = map,
             requestHardwareSdr = request,
-            windowSurface = window,
+            windowSurface = vendorWindow || directWindow,
             softwareVideo = map,
-            vulkanHdr = vulkanHdr,
+            vulkanHdr = false,
         )
     }
 
-    fun planLine(choice: Choice, reason: String): String {
-        return "hdr-output vulkan plan result=${if (choice.vulkanHdr) "choose" else "skip"} " +
-            "reason=$reason mode=${choice.mode} map=${choice.mapHdrToSdr} " +
-            "window=${choice.windowSurface} software=${choice.softwareVideo}"
+    /**
+     * Open-time label. Unknown container metadata is not SDR: the decoded
+     * frame color decides HDR later. A real BT.709 or SDR tag stays SDR.
+     */
+    fun openSource(
+        videoRange: String?,
+        rangeType: String?,
+        transfer: String?,
+        codec: String?,
+    ): String {
+        if (PlaybackDebug.sourceIsHdr(videoRange, rangeType, transfer, codec)) return "hdr"
+        val parts = listOf(videoRange, rangeType, transfer, codec)
+            .map { it?.trim().orEmpty() }
+            .filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return "unknown"
+        if (parts.all { it.equals("unknown", true) || it.equals("unspecified", true) }) {
+            return "unknown"
+        }
+        return "sdr"
+    }
+
+    private fun wantsDirectWindow(sourceHdr: Boolean, displayHdr: Boolean, mapOn: Boolean): Boolean {
+        return sourceHdr && displayHdr && !mapOn
+    }
+
+    fun planLine(choice: Choice, reason: String, source: String, display: String): String {
+        val route = when {
+            choice.windowSurface -> "window"
+            choice.mapHdrToSdr || choice.requestHardwareSdr || choice.softwareVideo -> "map"
+            else -> "gles"
+        }
+        return "hdr-output route result=$route reason=$reason " +
+            "source=$source display=$display map=${choice.mapHdrToSdr} " +
+            "window=${choice.windowSurface} direct=${choice.windowSurface} " +
+            "vulkan=${choice.vulkanHdr} mode=${choice.mode} software=${choice.softwareVideo}"
     }
 }

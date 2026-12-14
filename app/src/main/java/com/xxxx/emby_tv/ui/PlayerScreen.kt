@@ -885,18 +885,25 @@ fun PlayerScreen(
             video?.colorTransfer,
             video?.codec,
         )
+        val sourceTag = com.xxxx.emby_tv.ui.player.HdrOutputPlan.openSource(
+            video?.videoRange,
+            video?.videoRangeType,
+            video?.colorTransfer,
+            video?.codec,
+        )
         val sourcePq = com.xxxx.emby_tv.ui.player.DisplayHdr.sourceWantsHdr10(
             video?.videoRange,
             video?.videoRangeType,
             video?.colorTransfer,
             video?.codec,
         )
+        val vendorGles = com.xxxx.emby_tv.ui.player.VendorVideoRoute.current()
         val display = com.xxxx.emby_tv.ui.player.DisplayHdr.read(context)
         val displayVerdict = com.xxxx.emby_tv.ui.player.DisplayHdr.verdict(display)
         val choice = com.xxxx.emby_tv.ui.player.HdrOutputPlan.choose(
             manualOn = hdrToSdr,
             sourceHdr = sourceHdr,
-            vendorGles = com.xxxx.emby_tv.ui.player.VendorVideoRoute.current(),
+            vendorGles = vendorGles,
             api = android.os.Build.VERSION.SDK_INT,
             hardwareRequestAvailable = com.xxxx.emby_tv.ui.player.HdrToneMap.hardwareRequestAvailable(),
             displayClearHdr = displayVerdict.clearHdrTv,
@@ -905,6 +912,9 @@ fun PlayerScreen(
         player.mapHdrToSdr = choice.mapHdrToSdr
         player.hdrWindowOutput = choice.windowSurface
         player.vulkanHdrOutput = choice.vulkanHdr
+        player.hdrDisplayConfirmed = displayVerdict.clearHdrTv
+        player.hdrSdrMap = hdrToSdr
+        player.vendorGlesRoute = vendorGles
         directHdrWindow = choice.windowSurface
         if (choice.windowSurface && frameWidth <= 0) {
             frameWidth = video?.width ?: 0
@@ -933,10 +943,11 @@ fun PlayerScreen(
             )
         )
         val hdrReason = when {
-            choice.vulkanHdr -> "hdr-tv"
+            choice.windowSurface && !vendorGles -> "hdr-display"
+            sourceTag == "unknown" -> "open-unknown"
             !sourceHdr -> "sdr-source"
             hdrToSdr -> "hdr-to-sdr"
-            com.xxxx.emby_tv.ui.player.VendorVideoRoute.current() -> "vendor-gles"
+            vendorGles -> "vendor-gles"
             !sourcePq -> "hlg"
             else -> displayVerdict.reason
         }
@@ -944,7 +955,12 @@ fun PlayerScreen(
             com.xxxx.emby_tv.ui.player.DisplayHdr.decisionLine(display, displayVerdict)
         )
         com.debugly.fsplayer.audio.FsPassthroughLog.note(
-            com.xxxx.emby_tv.ui.player.HdrOutputPlan.planLine(choice, hdrReason)
+            com.xxxx.emby_tv.ui.player.HdrOutputPlan.planLine(
+                choice,
+                hdrReason,
+                sourceTag,
+                displayVerdict.reason,
+            )
         )
         com.debugly.fsplayer.audio.FsPassthroughLog.note(
             com.xxxx.emby_tv.data.remote.ClientLogText.redact(

@@ -2,6 +2,7 @@
 #include "verge_vulkan_fallback.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static int expect(int actual, int wanted, const char *label)
 {
@@ -23,20 +24,25 @@ int main(void)
 
     verge_vulkan_fallback_clear();
     failed += expect(verge_vulkan_fallback_failed(), 0, "cleared");
-    failed += expect(verge_vout_use_gles(0, 0, 0), 0, "healthy device stays on vulkan");
+    failed += expect(verge_vout_use_gles(0, 0, 0), 1, "opengl is the default");
     failed += expect(verge_vout_use_gles(1, 0, 0), 1, "allowlist still selects opengl");
-    failed += expect(verge_vout_use_gles(0, verge_vulkan_fallback_failed(), 0), 0, "no memory yet");
+    failed += expect(verge_vout_use_gles(0, verge_vulkan_fallback_failed(), 0), 1, "no memory yet");
+    failed += expect(verge_vout_gles_reason(0, 0, 0), VERGE_VOUT_GLES_DEFAULT, "default reason");
+    failed += expect(strcmp(verge_vout_gles_reason_name(VERGE_VOUT_GLES_DEFAULT), "default") == 0, 1, "default name");
 
     verge_vulkan_fallback_mark();
     failed += expect(verge_vulkan_fallback_failed(), 1, "remembered");
-    failed += expect(verge_vout_use_gles(0, verge_vulkan_fallback_failed(), 0), 1, "later play skips vulkan");
+    failed += expect(verge_vout_use_gles(0, verge_vulkan_fallback_failed(), 0), 1, "opengl stays the default");
+    failed += expect(verge_vout_gles_reason(0, 1, 0), VERGE_VOUT_GLES_DEFAULT, "failure does not rename the route");
+    failed += expect(verge_vout_gles_reason(1, 1, 1), VERGE_VOUT_GLES_VENDOR, "vendor reason wins");
+    failed += expect(verge_vout_gles_reason(0, 1, 1), VERGE_VOUT_GLES_OLD, "old platform reason");
     failed += expect(verge_vout_use_gles(1, 1, 0), 1, "allowlist plus memory");
     /* Remembering a failure does not rewrite the allowlist result. */
     failed += expect(verge_vendor_wants_gles("mt5891", "mt5891", "Sony", "BRAVIA"), 0, "sony still not vendor");
 
     verge_vulkan_fallback_clear();
     failed += expect(verge_vulkan_fallback_failed(), 0, "clear drops the memory");
-    failed += expect(verge_vout_use_gles(0, verge_vulkan_fallback_failed(), 0), 0, "vulkan allowed again");
+    failed += expect(verge_vout_use_gles(0, verge_vulkan_fallback_failed(), 0), 1, "next title is still opengl");
 
     /* Preselection is not the allowlist. Sony and MT5891 stay vendor=0. */
     failed += expect(verge_vulkan_platform_is_old(24, "qcom", "msm8998", "sony", "bravia", NULL), 1, "android 7.0");
@@ -90,14 +96,14 @@ int main(void)
 
     /*
      * A surface lost while the picture is up is remembered until the window
-     * is torn down. setSurface(null) drops that memory. The next play tries
-     * Vulkan again. Device lost and a create failure stay for the process.
+     * is torn down. setSurface(null) drops that memory. The next player
+     * also clears a real failure, and the route name stays default.
      */
     verge_vulkan_fallback_clear();
     failed += expect(verge_vulkan_fallback_note_surface_lost(), 1, "in-play surface lost is remembered");
     failed += expect(verge_vulkan_fallback_failed(), 1, "in-play surface lost selects opengl until exit");
     failed += expect(verge_vulkan_fallback_begin_surface_exit(), 1, "exit drops surface lost");
-    failed += expect(verge_vulkan_fallback_failed(), 0, "next play may try vulkan");
+    failed += expect(verge_vulkan_fallback_failed(), 0, "exit surface lost is clear");
     failed += expect(verge_vulkan_fallback_note_surface_lost(), 0, "surface lost during exit is ignored");
     failed += expect(verge_vulkan_fallback_failed(), 0, "exit surface lost stays clear");
     verge_vulkan_fallback_end_surface_exit();

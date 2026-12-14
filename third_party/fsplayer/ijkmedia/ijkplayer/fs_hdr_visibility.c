@@ -65,3 +65,24 @@ int fs_hdr_gles_hardware_oes_reasons(char *out, size_t cap, int width, int heigh
                                     has_mastering_display, content_light_max_cll,
                                     content_light_max_fall);
 }
+
+int fs_hdr_frame_is_hdr(int trc, int primaries, int colorspace)
+{
+    if (trc == FS_HDR_TRC_PQ || trc == FS_HDR_TRC_HLG)
+        return 1;
+    if (primaries == FS_HDR_PRI_BT2020)
+        return 1;
+    if (colorspace == FS_HDR_SPC_BT2020_NCL || colorspace == FS_HDR_SPC_BT2020_CL)
+        return 1;
+    return 0;
+}
+
+int fs_hdr_direct_window(int source_hdr, int display_hdr, int map_on)
+{
+    return source_hdr && display_hdr && !map_on;
+}
+
+int fs_hdr_keep_direct_window(int window_output, int display_hdr, int vendor_gles)
+{
+    return window_output && display_hdr && !vendor_gles;
+}

@@ -97,10 +97,16 @@ class FsPlayback(private val appContext: Context) {
     /** Vendor GLES path only. HDR on that path, or one video-decode retry. */
     var preferSoftwareVideo: Boolean = false
         private set
-    /** GLES devices send HDR MediaCodec to the window surface instead of the SDR OES texture. */
+    /** HDR MediaCodec renders to the window instead of the GLES redraw path. */
     var hdrWindowOutput: Boolean = false
-    /** Clear HDR TV + PQ source + switch off: Vulkan HDR10 swapchain, still not the window. */
+    /** Kept for the log. Video output does not request a Vulkan HDR10 swapchain. */
     var vulkanHdrOutput: Boolean = false
+    /** Display query said this panel can take HDR. Unknown and SDR stay false. */
+    var hdrDisplayConfirmed: Boolean = false
+    /** User HDR-to-SDR switch. Direct window stays off while this is set. */
+    var hdrSdrMap: Boolean = false
+    /** Dune/Realtek allowlist. Sony and Xiaomi stay false. */
+    var vendorGlesRoute: Boolean = false
     /** Decode multichannel AAC and re-encode AC-3. Never set for AC-3 or E-AC-3 sources. */
     var aacAc3: Boolean = false
     var jocHint: Boolean = false
@@ -636,6 +642,21 @@ class FsPlayback(private val appContext: Context) {
             FSPlayer.OPT_CATEGORY_PLAYER,
             "vulkan-hdr-output",
             if (vulkanHdrOutput) 1L else 0L,
+        )
+        player.setOption(
+            FSPlayer.OPT_CATEGORY_PLAYER,
+            "hdr-display-confirmed",
+            if (hdrDisplayConfirmed) 1L else 0L,
+        )
+        player.setOption(
+            FSPlayer.OPT_CATEGORY_PLAYER,
+            "hdr-sdr-map",
+            if (hdrSdrMap) 1L else 0L,
+        )
+        player.setOption(
+            FSPlayer.OPT_CATEGORY_PLAYER,
+            "vendor-gles-route",
+            if (vendorGlesRoute) 1L else 0L,
         )
         player.setOption(
             FSPlayer.OPT_CATEGORY_PLAYER,
