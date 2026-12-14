@@ -89,15 +89,32 @@ int main(void)
                fs_passthrough_decide(1, 1, FS_CODEC_ID_EAC3, 0, 0, 1, NULL, 0).joc, 0);
     {
         int order[2] = {0, 0};
-        expect_int("atmos order count", fs_passthrough_open_order(FS_ENCODING_E_AC3, 1, 1, order, 2), 2);
-        expect_int("iec is the first try", order[0], FS_ENCODING_IEC61937);
-        expect_int("4x pcm is the second try", order[1], FS_ENCODING_IEC61937_PCM);
-        expect_int("plain order count", fs_passthrough_open_order(FS_ENCODING_E_AC3, 0, 1, order, 2), 2);
+        expect_int("atmos order count", fs_passthrough_open_order(FS_ENCODING_E_AC3, 1, 1, order, 2), 1);
+        expect_int("iec is the only try", order[0], FS_ENCODING_IEC61937);
+        expect_int("carrier is not queued", order[1], 0);
+        expect_int("plain order count", fs_passthrough_open_order(FS_ENCODING_E_AC3, 0, 1, order, 2), 1);
         expect_int("plain also opens iec", order[0], FS_ENCODING_IEC61937);
-        expect_int("verified profile skips pcm carrier", fs_passthrough_open_order(FS_ENCODING_E_AC3, 0, 0, order, 2), 1);
+        expect_int("ignored carrier flag still skips pcm", fs_passthrough_open_order(FS_ENCODING_E_AC3, 0, 0, order, 2), 1);
         expect_int("verified profile still asks for iec", order[0], FS_ENCODING_IEC61937);
         expect_int("ac3 stays ac3", fs_passthrough_open_order(FS_ENCODING_AC3, 0, 1, order, 2), 1);
         expect_int("ac3 encoding", order[0], FS_ENCODING_AC3);
+        {
+            FsEncodedOpenFailure eac3 = fs_encoded_open_failure(FS_CODEC_ID_EAC3, 6, 0);
+            FsEncodedOpenFailure verified = fs_encoded_open_failure(FS_CODEC_ID_EAC3, 6, 1);
+            FsEncodedOpenFailure ac3 = fs_encoded_open_failure(FS_CODEC_ID_AC3, 6, 0);
+            FsEncodedOpenFailure stereo = fs_encoded_open_failure(FS_CODEC_ID_EAC3, 2, 0);
+            expect_int("eac3 decodes 6", eac3.pcm_channels, 6);
+            expect_int("eac3 does not stop", eac3.stop, 0);
+            expect_int("eac3 may fall back to stereo", eac3.stereo_on_failure, 1);
+            expect_int("verified eac3 stops", verified.stop, 1);
+            expect_int("verified eac3 does not decode", verified.pcm_channels, 0);
+            expect_int("verified eac3 has no stereo retry", verified.stereo_on_failure, 0);
+            expect_int("ac3 stays stereo", ac3.pcm_channels, 2);
+            expect_int("ac3 does not stop", ac3.stop, 0);
+            expect_int("ac3 has no second stereo step", ac3.stereo_on_failure, 0);
+            expect_int("stereo eac3 stays stereo", stereo.pcm_channels, 2);
+            expect_int("stereo eac3 has no extra fallback", stereo.stereo_on_failure, 0);
+        }
     }
     expect_int("48k carrier", fs_iec61937_carrier_rate(48000), 192000);
     expect_int("unknown carrier", fs_iec61937_carrier_rate(0), 192000);

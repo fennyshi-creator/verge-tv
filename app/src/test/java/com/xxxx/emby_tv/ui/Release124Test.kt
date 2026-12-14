@@ -83,6 +83,9 @@ class Release124Test {
             fetched = mixed,
         )
         assertEquals(listOf("b", "d"), filtered.map { it.id })
+        assertEquals("d", SeasonEpisodeList.nextAfter(filtered, "b")?.id)
+        assertEquals(null, SeasonEpisodeList.nextAfter(filtered, "d"))
+        assertEquals(null, SeasonEpisodeList.nextAfter(filtered, "missing"))
     }
 
     private fun episode(id: String, season: Int, index: Int) = BaseItemDto(

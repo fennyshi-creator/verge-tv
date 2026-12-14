@@ -32,5 +32,7 @@ int main(void)
     failed += expect(verge_vendor_verified_iec("Realtek", "qcom", "mjolnir", "other"), 1, "board mjolnir");
     failed += expect(verge_vendor_verified_iec("Realtek", "qcom", "other", "other"), 0, "realtek alone");
     failed += expect(verge_vendor_verified_iec("Sony", "thor", "mjolnir", "tv794a"), 0, "not realtek");
+    failed += expect(verge_vendor_verified_iec("Xiaomi", "mt9653", "MiTV-MFTR0", "MiTV-MFTR0"), 0, "xiaomi is not the iec profile");
+    failed += expect(verge_vendor_wants_gles("mt9653", "MiTV-MFTR0", "Xiaomi", "MiTV-MFTR0"), 0, "xiaomi is not dune");
     return failed ? 1 : 0;
 }

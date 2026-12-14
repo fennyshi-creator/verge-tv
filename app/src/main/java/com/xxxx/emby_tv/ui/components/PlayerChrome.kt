@@ -80,6 +80,7 @@ import com.xxxx.emby_tv.data.model.BaseItemDto
 import com.xxxx.emby_tv.data.model.MediaSourceInfoDto
 import com.xxxx.emby_tv.data.model.MediaStreamDto
 import com.xxxx.emby_tv.util.EmbyPresentation
+import kotlinx.coroutines.delay
 
 enum class PlayerSheet { None, Subtitles, Audio, Versions, Settings, Info }
 
@@ -138,19 +139,34 @@ fun episodeStripMeta(item: BaseItemDto): String {
 }
 
 /**
- * When to offer the next episode. A credits chapter wins; otherwise the last 30 seconds.
+ * When to offer the next episode. Only an ending or credits marker.
+ * Missing markers do not invent a prompt 30 seconds before the end.
  */
-fun nextEpisodePromptMs(durationMs: Long, chapters: List<com.xxxx.emby_tv.data.model.ChapterInfo>?): Long {
+fun nextEpisodePromptMs(durationMs: Long, chapters: List<com.xxxx.emby_tv.data.model.ChapterInfo>?): Long? {
     val credit = chapters?.firstOrNull { chapter ->
         val marker = chapter.markerType.orEmpty()
         val name = chapter.name.orEmpty()
         marker.equals("CreditsStart", true) ||
+            marker.equals("CreditsEnd", true) ||
+            marker.equals("Outro", true) ||
+            marker.equals("Ending", true) ||
             name.contains("片尾") ||
             name.contains("credit", true)
-    }
-    val fromChapter = credit?.startPositionTicks?.div(10_000)
-    val fromEnd = (durationMs - 30_000L).coerceAtLeast(0L)
-    return fromChapter ?: fromEnd
+    } ?: return null
+    val at = credit.startPositionTicks?.div(10_000) ?: return null
+    if (durationMs <= 0L || at >= durationMs) return null
+    return at
+}
+
+/**
+ * Seconds left on the next-episode card. Null hides it.
+ * A finished countdown stays on this episode: do not start the next one.
+ */
+fun nextEpisodeCountdownSec(durationMs: Long, positionMs: Long, promptAtMs: Long?): Int? {
+    if (promptAtMs == null || durationMs <= 0L || positionMs < promptAtMs) return null
+    val remainingMs = durationMs - positionMs
+    if (remainingMs <= 0L) return null
+    return (remainingMs / 1000L).toInt().coerceAtLeast(1)
 }
 
 
@@ -966,9 +982,16 @@ fun NextEpisodeCard(
         modifier = modifier,
     ) {
         val item = episode ?: return@AnimatedVisibility
+        val playFocus = remember { FocusRequester() }
+        LaunchedEffect(item.id) {
+            delay(100)
+            runCatching { playFocus.requestFocus() }
+        }
         Surface(
             onClick = onPlay,
-            modifier = Modifier.width(220.dp),
+            modifier = Modifier
+                .width(248.dp)
+                .focusRequester(playFocus),
             shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
             scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 1f),
             colors = ClickableSurfaceDefaults.colors(
@@ -978,11 +1001,18 @@ fun NextEpisodeCard(
                 focusedContentColor = Color(0xFF141414),
             ),
         ) {
-            Column(Modifier.padding(12.dp)) {
+            Column(Modifier.padding(12.dp).fillMaxWidth()) {
                 Text("下一集", fontSize = 12.sp)
                 Text(item.name.orEmpty(), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(episodeStripMeta(item), fontSize = 12.sp)
-                Text("${countdownSec}s", fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("播放下一集", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("${countdownSec}s", fontSize = 12.sp)
+                }
             }
         }
     }
