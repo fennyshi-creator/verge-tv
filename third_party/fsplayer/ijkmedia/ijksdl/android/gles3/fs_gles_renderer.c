@@ -87,6 +87,7 @@ struct FSGLESRenderer {
     unsigned long oes_frames, cpu_uploads;
     int oes_fail_n;
     int mc_failed;
+    uint8_t *dropped_buffer;
 #ifdef FS_GLES_ANDROID_CODEC
     jclass mc_class;
     jobject mc_helper, mc_surface;
@@ -1270,10 +1271,8 @@ static int present(FSGLESRenderer *r)
             }
         } else {
             LOGE("scene draw failed: GL 0x%x format=%d", draw_error, r->format);
-            if (r->format == AV_PIX_FMT_MEDIACODEC) {
+            if (r->format == AV_PIX_FMT_MEDIACODEC)
                 oes_fail(r, "draw");
-                r->mc_failed = 1;
-            }
         }
     }
     if (!eglMakeCurrent(r->display, r->pbuffer, r->pbuffer, r->context))

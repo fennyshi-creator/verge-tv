@@ -131,7 +131,29 @@ void verge_vulkan_fallback_end_surface_exit(void)
 
 int verge_vout_use_gles(int vendor_gles, int vulkan_failed, int old_platform)
 {
-    return vendor_gles || vulkan_failed || old_platform ? 1 : 0;
+    (void)vendor_gles;
+    (void)vulkan_failed;
+    (void)old_platform;
+    return 1;
+}
+
+int verge_vout_gles_reason(int vendor_gles, int vulkan_failed, int old_platform)
+{
+    (void)vulkan_failed;
+    if (vendor_gles)
+        return VERGE_VOUT_GLES_VENDOR;
+    if (old_platform)
+        return VERGE_VOUT_GLES_OLD;
+    return VERGE_VOUT_GLES_DEFAULT;
+}
+
+const char *verge_vout_gles_reason_name(int reason)
+{
+    if (reason == VERGE_VOUT_GLES_VENDOR)
+        return "vendor-match";
+    if (reason == VERGE_VOUT_GLES_OLD)
+        return "old-platform";
+    return "default";
 }
 
 int verge_vulkan_platform_is_old(int sdk_int, const char *hardware,

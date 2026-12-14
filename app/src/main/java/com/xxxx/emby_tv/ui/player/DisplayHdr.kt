@@ -6,9 +6,9 @@ import android.os.Build
 import android.view.Display
 
 /**
- * HDR10 Vulkan output is only for a display that clearly reports PQ-capable
- * HDR and is clearly a TV panel. Unknown, a failed query, old Android, a
- * streaming box, or an SDR screen stay off this path.
+ * Direct HDR window output is only for a display that clearly reports
+ * PQ-capable HDR and is clearly a TV panel. Unknown, a failed query, old
+ * Android, a streaming box, or an SDR screen stay off this path.
  */
 object DisplayHdr {
     const val MIN_API = 26

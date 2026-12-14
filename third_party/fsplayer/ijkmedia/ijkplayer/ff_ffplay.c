@@ -1399,6 +1399,9 @@ static void fs_android_apply_vout_fallback(FFPlayer *ffp, Frame *vp, SDL_Texture
 #endif
 
 #if defined(__ANDROID__)
+static int fs_android_hold_for_direct_window(FFPlayer *ffp, AVFrame *frame);
+static void fs_android_drop_hw_buffer(AVFrame *frame);
+
 /* MediaCodec frames often leave color fields unspecified. Copy the stream
  * tags so the Vulkan path can tell PQ/BT.2020 from SDR. Does not convert. */
 static void fs_android_stamp_hw_color(FFPlayer *ffp, AVFrame *frame)
@@ -1453,6 +1456,13 @@ static void video_image_display2(FFPlayer *ffp)
         }
 #if defined(__ANDROID__)
         fs_android_stamp_hw_color(ffp, vp->frame);
+        if (fs_android_hold_for_direct_window(ffp, vp->frame)) {
+            /* Return the decoder buffer before the read thread reopens.
+             * Holding it here stalls MediaCodec and the next title. */
+            fs_android_drop_hw_buffer(vp->frame);
+            SDL_TextureOverlay_Release(&sub_overlay);
+            return;
+        }
         fs_android_apply_vout_fallback(ffp, vp, &sub_overlay);
 #endif
         SDL_VoutDisplayYUVOverlay(ffp->vout, vp, sub_overlay);
@@ -4765,6 +4775,12 @@ static int hw_decoder_init(AVCodecContext * ctx, const AVCodecHWConfig* config) 
 #include "ijksdl/android/ijksdl_android_jni.h"
 #include "ijksdl/android/ijksdl_vout_android_vulkan.h"
 
+_Static_assert(AVCOL_TRC_SMPTE2084 == FS_HDR_TRC_PQ, "pq transfer");
+_Static_assert(AVCOL_TRC_ARIB_STD_B67 == FS_HDR_TRC_HLG, "hlg transfer");
+_Static_assert(AVCOL_PRI_BT2020 == FS_HDR_PRI_BT2020, "bt2020 primaries");
+_Static_assert(AVCOL_SPC_BT2020_NCL == FS_HDR_SPC_BT2020_NCL, "bt2020 ncl");
+_Static_assert(AVCOL_SPC_BT2020_CL == FS_HDR_SPC_BT2020_CL, "bt2020 cl");
+
 /*
  * FFmpeg 把 MediaCodec 实现成独立解码器（h264_mediacodec / hevc_mediacodec ...），
  * 原生解码器（h264 等）的 hw_configs 里并不包含它，所以硬解必须换用这些解码器。
@@ -4795,6 +4811,75 @@ static int ffp_android_mediacodec_wanted(FFPlayer *ffp, enum AVCodecID id)
     case AV_CODEC_ID_MPEG4:      return ffp->mediacodec_mpeg4;
     default:                     return 0;
     }
+}
+
+static void fs_android_drop_hw_buffer(AVFrame *frame)
+{
+    if (!frame || frame->format != AV_PIX_FMT_MEDIACODEC || !frame->data[3])
+        return;
+    av_mediacodec_release_buffer((AVMediaCodecBuffer *)frame->data[3], 0);
+}
+
+static void fs_android_log_frame_color(FFPlayer *ffp, const AVFrame *frame,
+                                       const char *action, int direct)
+{
+    char line[420];
+    const char *trc;
+    const char *primaries;
+    const char *space;
+    int hdr;
+    if (!ffp || !frame)
+        return;
+    trc = av_color_transfer_name(frame->color_trc);
+    primaries = av_color_primaries_name(frame->color_primaries);
+    space = av_color_space_name(frame->colorspace);
+    hdr = fs_hdr_frame_is_hdr(frame->color_trc, frame->color_primaries, frame->colorspace);
+    snprintf(line, sizeof(line),
+             "hdr-output frame source=%s trc=%s(%d) primaries=%s(%d) colorspace=%s(%d) "
+             "display=%s map=%d direct=%d action=%s",
+             hdr ? "hdr" : "sdr",
+             trc ? trc : "unknown", (int)frame->color_trc,
+             primaries ? primaries : "unknown", (int)frame->color_primaries,
+             space ? space : "unknown", (int)frame->colorspace,
+             ffp->hdr_display_confirmed ? "hdr" : "not-hdr",
+             ffp->hdr_sdr_map ? 1 : 0,
+             direct,
+             action ? action : "keep");
+    fs_passthrough_log_line(line);
+}
+
+/*
+ * Refresh thread. Returns 1 when this frame must not be drawn: the read
+ * thread will reopen the decoder onto the window. Returning the buffer
+ * here keeps MediaCodec from stalling the next title.
+ */
+static int fs_android_hold_for_direct_window(FFPlayer *ffp, AVFrame *frame)
+{
+    int hdr;
+    if (!ffp || !frame)
+        return 0;
+    if (__atomic_load_n(&ffp->hdr_window_reopen_req, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&ffp->hdr_window_reopen_busy, __ATOMIC_ACQUIRE))
+        return 1;
+    if (ffp->hdr_window_reopen_done || ffp->vendor_gles_route || ffp->hdr_window_output) {
+        if (!ffp->hdr_frame_logged) {
+            ffp->hdr_frame_logged = 1;
+            fs_android_log_frame_color(ffp, frame, "keep", ffp->hdr_window_output ? 1 : 0);
+        }
+        return 0;
+    }
+    hdr = fs_hdr_frame_is_hdr(frame->color_trc, frame->color_primaries, frame->colorspace);
+    if (!hdr || !fs_hdr_direct_window(1, ffp->hdr_display_confirmed, ffp->hdr_sdr_map)) {
+        if (!ffp->hdr_frame_logged) {
+            ffp->hdr_frame_logged = 1;
+            fs_android_log_frame_color(ffp, frame, "keep", 0);
+        }
+        return 0;
+    }
+    ffp->hdr_frame_logged = 2;
+    fs_android_log_frame_color(ffp, frame, "reopen-window", 0);
+    __atomic_store_n(&ffp->hdr_window_reopen_req, 1, __ATOMIC_RELEASE);
+    return 1;
 }
 
 /*
@@ -4851,12 +4936,30 @@ static void fs_hdr_apply_gles_oes(FFPlayer *ffp, const AVCodecContext *avctx, co
     }
     if (!ffp->vout)
         return;
-    SDL_VoutAndroid_SetAllowPqOes(ffp->vout, oes);
-    if (!oes)
+    if (fs_hdr_keep_direct_window(ffp->hdr_window_output, ffp->hdr_display_confirmed,
+                                 ffp->vendor_gles_route)) {
+        SDL_VoutAndroid_SetAllowPqOes(ffp->vout, 0);
+        fs_passthrough_log_line(
+            "hdr-output route result=window reason=hdr-display direct=1 "
+            "source=open display=hdr map=0 allow_pq_oes=0");
         return;
-    ffp->hdr_window_output = 0;
-    SDL_VoutAndroid_SetHdrWindowOutput(ffp->vout, 0);
-    fs_passthrough_log_line("hdr-output path=oes hardware reason=2160-pq-topleft");
+    }
+    SDL_VoutAndroid_SetAllowPqOes(ffp->vout, oes);
+    if (oes) {
+        ffp->hdr_window_output = 0;
+        SDL_VoutAndroid_SetHdrWindowOutput(ffp->vout, 0);
+        fs_passthrough_log_line("hdr-output path=oes hardware reason=2160-pq-topleft");
+        return;
+    }
+    if (!ffp->hdr_window_output) {
+        /* SDR, unknown, or HDR-to-SDR. The redraw path has to show a picture. */
+        SDL_VoutAndroid_SetAllowPqOes(ffp->vout, 1);
+        fs_passthrough_log_line(
+            "hdr-output route result=gles reason=picture direct=0 allow_pq_oes=1");
+        return;
+    }
+    fs_passthrough_log_line(
+        "hdr-output route result=window reason=vendor direct=1 allow_pq_oes=0");
 }
 
 /* 硬解时只接受 MediaCodec 输出格式，解码结果留在 GPU 侧。 */
@@ -5583,6 +5686,49 @@ static double max_buffer_size(FFPlayer *ffp)
 }
 
 /* this thread gets the stream from the disk or the network */
+#if defined(__ANDROID__)
+/* Read thread only. Closes the video decoder, so it must not run on that thread. */
+static void fs_android_reopen_direct_window(FFPlayer *ffp)
+{
+    VideoState *is;
+    int stream;
+    long pos;
+    if (!ffp || ffp->hdr_window_reopen_done)
+        return;
+    is = ffp->is;
+    if (!is)
+        return;
+    __atomic_store_n(&ffp->hdr_window_reopen_busy, 1, __ATOMIC_RELEASE);
+    if (ffp->vendor_gles_route ||
+        !fs_hdr_direct_window(1, ffp->hdr_display_confirmed, ffp->hdr_sdr_map)) {
+        __atomic_store_n(&ffp->hdr_window_reopen_busy, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    ffp->hdr_window_reopen_done = 1;
+    ffp->hdr_window_output = 1;
+    av_dict_set(&ffp->player_opts, "hdr-window-output", "1", 0);
+    if (ffp->vout) {
+        SDL_VoutAndroid_SetHdrWindowOutput(ffp->vout, 1);
+        SDL_VoutAndroid_SetAllowPqOes(ffp->vout, 0);
+    }
+    fs_passthrough_log_line(
+        "hdr-output route result=window reason=decoded-frame direct=1 "
+        "source=hdr display=hdr map=0");
+    stream = is->video_stream;
+    if (stream < 0) {
+        __atomic_store_n(&ffp->hdr_window_reopen_busy, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    pos = ffp_get_current_position_l(ffp);
+    stream_component_close(ffp, stream);
+    if (stream_component_open(ffp, stream) == 0)
+        ffp_seek_to_l(ffp, pos);
+    else
+        fs_passthrough_log_line("hdr-output route result=window reason=decoded-frame open=failed");
+    __atomic_store_n(&ffp->hdr_window_reopen_busy, 0, __ATOMIC_RELEASE);
+}
+#endif
+
 static int read_thread(void *arg)
 {
     FFPlayer *ffp = arg;
@@ -5936,6 +6082,10 @@ static int read_thread(void *arg)
     for (;;) {
         if (is->abort_request)
             break;
+#if defined(__ANDROID__)
+        if (__atomic_exchange_n(&ffp->hdr_window_reopen_req, 0, __ATOMIC_ACQ_REL))
+            fs_android_reopen_direct_window(ffp);
+#endif
         /* Per-second av-sync snapshots are off. They used to run on this thread. */
 #if CONFIG_RTSP_DEMUXER || CONFIG_MMSH_PROTOCOL
         if (is->paused &&

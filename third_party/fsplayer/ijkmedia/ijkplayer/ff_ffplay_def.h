@@ -610,6 +610,19 @@ typedef struct FFPlayer {
     int hdr_window_output;
     /* Vulkan only. 1 = try an HDR10 ST2084 swapchain. 0 keeps the 8-bit path. */
     int vulkan_hdr_output;
+    /* 1 when the display query confirmed an HDR TV. SDR and unknown stay 0. */
+    int hdr_display_confirmed;
+    /* 1 when the user turned on HDR-to-SDR. Direct window stays off. */
+    int hdr_sdr_map;
+    /* 1 on the Dune/Realtek allowlist. Does not include Sony or Xiaomi. */
+    int vendor_gles_route;
+    /* Set from the refresh thread. The read thread reopens video onto the window. */
+    int hdr_window_reopen_req;
+    /* 1 while that reopen closes the decoder. Refresh must not draw. */
+    int hdr_window_reopen_busy;
+    int hdr_window_reopen_done;
+    /* 0 none, 1 logged an SDR frame, 2 logged an HDR frame. */
+    int hdr_frame_logged;
     /* 0 auto, 1 on, 2 off. Decided in the app; native only sees 0 or 1. */
     int aac_ac3;
     /* Compatible decode: open 2-channel PCM and do not start a compressed track. */

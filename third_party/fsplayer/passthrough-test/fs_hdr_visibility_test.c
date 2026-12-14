@@ -63,6 +63,18 @@ int main(void)
         expect_int("each failed condition is named",
                    strcmp(failed, "pq,chroma-top-left,width,height,mastering-display,max-cll,max-fall") == 0, 1);
     }
+    expect_int("pq frame is hdr", fs_hdr_frame_is_hdr(FS_HDR_TRC_PQ, FS_HDR_PRI_BT2020, FS_HDR_SPC_BT2020_NCL), 1);
+    expect_int("bt2020 matrix is hdr", fs_hdr_frame_is_hdr(2, 2, FS_HDR_SPC_BT2020_NCL), 1);
+    expect_int("bt709 frame is sdr", fs_hdr_frame_is_hdr(1, 1, 1), 0);
+    expect_int("unknown frame is not hdr", fs_hdr_frame_is_hdr(2, 2, 2), 0);
+    expect_int("hlg frame is hdr", fs_hdr_frame_is_hdr(FS_HDR_TRC_HLG, FS_HDR_PRI_BT2020, FS_HDR_SPC_BT2020_NCL), 1);
+    expect_int("hdr tv without mapping uses the window", fs_hdr_direct_window(1, 1, 0), 1);
+    expect_int("sdr display does not use the window", fs_hdr_direct_window(1, 0, 0), 0);
+    expect_int("mapping does not use the window", fs_hdr_direct_window(1, 1, 1), 0);
+    expect_int("sdr source does not use the window", fs_hdr_direct_window(0, 1, 0), 0);
+    expect_int("confirmed tv keeps the window", fs_hdr_keep_direct_window(1, 1, 0), 1);
+    expect_int("vendor keeps its own oes exception", fs_hdr_keep_direct_window(1, 1, 1), 0);
+    expect_int("sdr display does not keep the window", fs_hdr_keep_direct_window(1, 0, 0), 0);
     if (failures) {
         fprintf(stderr, "%d failed\n", failures);
         return 1;
