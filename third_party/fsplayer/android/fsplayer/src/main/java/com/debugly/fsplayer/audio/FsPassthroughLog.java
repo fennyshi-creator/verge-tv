@@ -11,13 +11,9 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 
 /**
- * Private-file log of playback. A playback, audio, or read thread only queues
- * the line and returns. A single background thread appends, fsyncs, and rewrites
- * the ring when the file is over the cap, so those callers do not open the file.
- *
- * The file is capped. Once it fills, older once-per-second snapshots are
- * dropped and the newest lines stay, along with the opening header and the
- * seek / flush / output lines. It does not grow without a limit.
+ * Optional private-file log. Production does not attach a file, so note()
+ * returns without queuing, fsyncing, or starting a writer. Tests still attach
+ * a file and exercise the ring.
  */
 public final class FsPassthroughLog {
     public static final int MAX_BYTES = 800 * 1024;
@@ -139,6 +135,9 @@ public final class FsPassthroughLog {
     }
 
     private static void enqueue(String line) {
+        if (file == null) {
+            return;
+        }
         byte[] data = encodeLine(line);
         if (data.length == 0) {
             return;

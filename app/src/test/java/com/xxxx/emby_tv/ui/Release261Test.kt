@@ -55,6 +55,6 @@ class Release261Test {
         assertEquals(90, Motion.repeatStep<Float>().durationMillis)
         assertTrue(Motion.focus<Int>().durationMillis == Motion.focusMs)
         assertTrue(EmbyPresentation.versionShowsLabel(true))
-        assertFalse(EmbyPresentation.versionShowsLabel(false))
+        assertTrue(EmbyPresentation.versionShowsLabel(false))
     }
 }

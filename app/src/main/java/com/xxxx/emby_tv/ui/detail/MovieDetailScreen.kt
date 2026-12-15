@@ -689,6 +689,7 @@ internal fun ActionRow(
         )
     }
     var rowFocused by remember { mutableStateOf(forceFocused) }
+    var swallowVersionKeyUp by remember { mutableStateOf(false) }
     val label = EmbyPresentation.playActionLabel(playbackItem)
     val favorite = item.userData?.isFavorite == true
     val played = item.userData?.played == true
@@ -707,6 +708,16 @@ internal fun ActionRow(
             }
             .focusable()
             .onKeyEvent { event ->
+                val confirmKey = event.key == Key.DirectionCenter ||
+                    event.key == Key.Enter ||
+                    event.key == Key.NumPadEnter
+                if (event.type == KeyEventType.KeyUp) {
+                    if (confirmKey && swallowVersionKeyUp) {
+                        swallowVersionKeyUp = false
+                        return@onKeyEvent true
+                    }
+                    return@onKeyEvent false
+                }
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
                     Key.DirectionRight -> {
@@ -739,7 +750,14 @@ internal fun ActionRow(
                         when (actions[slot]) {
                             "play" -> onPlay()
                             "restart" -> onPlayFromStart()
-                            "version" -> onPickVersion()
+                            "version" -> {
+                                val playSlot = EmbyPresentation.versionConfirmFocusSlot(versionMenuOpen)
+                                onPickVersion()
+                                if (playSlot != null) {
+                                    slot = playSlot.coerceIn(0, actions.lastIndex)
+                                    swallowVersionKeyUp = true
+                                }
+                            }
                             "favorite" -> onFavorite()
                             "played" -> onPlayed()
                         }
@@ -811,7 +829,7 @@ private fun PlayPill(label: String, focused: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun VersionMark(label: String, focused: Boolean, onClick: () -> Unit) {
-    val showLabel = focused && EmbyPresentation.versionShowsLabel(focused) && label.isNotBlank()
+    val showLabel = EmbyPresentation.versionShowsLabel(focused) && label.isNotBlank()
     val fg = if (focused) Color(0xFF161616) else Color.White
     Row(
         Modifier

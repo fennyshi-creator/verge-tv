@@ -29,7 +29,7 @@ import kotlinx.coroutines.delay
  * @param introEndMs 片头结束时间（毫秒）
  * @param onSkip 点击跳过回调
  * @param onTimeout 倒计时结束回调
- * @param countdownSeconds 倒计时秒数，默认 5 秒
+ * @param countdownSeconds 倒计时秒数，默认 10 秒
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -37,7 +37,7 @@ fun SkipIntroButton(
     introEndMs: Long,
     onSkip: () -> Unit,
     onTimeout: () -> Unit,
-    countdownSeconds: Int = 5
+    countdownSeconds: Int = 10
 ) {
     val skipButtonFocusRequester = remember { FocusRequester() }
     

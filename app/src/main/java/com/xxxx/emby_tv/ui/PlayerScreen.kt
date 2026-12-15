@@ -21,6 +21,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -886,12 +889,6 @@ fun PlayerScreen(
             video?.colorTransfer,
             video?.codec,
         )
-        val sourceTag = com.xxxx.emby_tv.ui.player.HdrOutputPlan.openSource(
-            video?.videoRange,
-            video?.videoRangeType,
-            video?.colorTransfer,
-            video?.codec,
-        )
         val sourcePq = com.xxxx.emby_tv.ui.player.DisplayHdr.sourceWantsHdr10(
             video?.videoRange,
             video?.videoRangeType,
@@ -923,59 +920,10 @@ fun PlayerScreen(
         }
         player.useSoftwareVideo(choice.softwareVideo)
         com.xxxx.emby_tv.ui.player.HdrToneMap.setRequestSdr(choice.requestHardwareSdr)
-        val audioPlan = audioTracks.firstOrNull { it.index == selectedAudioIndex }
         val output = currentOutputPlan()
         player.downmixStereo = output.downmixStereo
         player.passthroughRequested = !decodeAudio
         player.aacAc3 = output.aacAc3
-        com.xxxx.emby_tv.ui.player.HdrVisibility.noteDecision(
-            com.xxxx.emby_tv.ui.player.HdrVisibility.decisionLine(
-                vendorGles = com.xxxx.emby_tv.ui.player.VendorVideoRoute.current(),
-                width = 0,
-                height = 0,
-                pq = false,
-                chromaTopLeft = false,
-                hasMasteringDisplay = false,
-                streamWidth = video?.width,
-                streamHeight = video?.height,
-                streamTransfer = video?.colorTransfer,
-                streamPrimaries = video?.colorPrimaries,
-                streamColorspace = video?.colorSpace,
-            )
-        )
-        val hdrReason = when {
-            choice.windowSurface && !vendorGles -> "hdr-display"
-            sourceTag == "unknown" -> "open-unknown"
-            !sourceHdr -> "sdr-source"
-            hdrToSdr -> "hdr-to-sdr"
-            vendorGles -> "vendor-gles"
-            !sourcePq -> "hlg"
-            else -> displayVerdict.reason
-        }
-        com.debugly.fsplayer.audio.FsPassthroughLog.note(
-            com.xxxx.emby_tv.ui.player.DisplayHdr.decisionLine(display, displayVerdict)
-        )
-        com.debugly.fsplayer.audio.FsPassthroughLog.note(
-            com.xxxx.emby_tv.ui.player.HdrOutputPlan.planLine(
-                choice,
-                hdrReason,
-                sourceTag,
-                displayVerdict.reason,
-            )
-        )
-        com.debugly.fsplayer.audio.FsPassthroughLog.note(
-            com.xxxx.emby_tv.data.remote.ClientLogText.redact(
-                "audio-plan input codec=${audioPlan?.codec} channels=${audioPlan?.channels} " +
-                    "compat=${decoderPreference == com.xxxx.emby_tv.ui.player.AudioPolicy.FFMPEG} " +
-                    "passthroughSwitch=${if (decodeAudio) "off" else "auto"} " +
-                    "passthrough=${output.passthrough} aacAc3=${output.aacAc3} " +
-                    "downmix=${if (output.downmixStereo) "stereo" else "source"} " +
-                    "aacMode=$aacAc3Mode routeType=${routeSnapshot.type} " +
-                    "allowBitstream=$routeAllowsBitstream " +
-                    "hdrMode=${choice.mode} map=${choice.mapHdrToSdr} window=${choice.windowSurface} " +
-                    "vulkanHdr=${choice.vulkanHdr} software=${choice.softwareVideo} decoder=$decoderPreference"
-            )
-        )
     }
     // 当前播放器实例是否出现过音频输出错误（播放器重建时自动重置）
     var currentPlayerAudioError by remember { mutableStateOf(false) }
@@ -2272,8 +2220,8 @@ fun PlayerScreen(
             if (!ratingLabel.isNullOrBlank() && ratingAlpha > 0.01f) {
                 Row(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 36.dp, top = 28.dp),
+                        .align(PlaybackRatingAlignment)
+                        .padding(start = 36.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -2404,7 +2352,7 @@ fun PlayerScreen(
                         skipIntroHeldOff = true
                         showSkipIntroButton = false
                     },
-                    countdownSeconds = 5
+                    countdownSeconds = 10
                 )
             }
 
@@ -2667,6 +2615,13 @@ fun PlayerScreen(
             }
         }
     } // 最外层纯黑背景 Box 闭合
+}
+
+/** Left side, with the label's center about one third down the screen. */
+private object PlaybackRatingAlignment : Alignment {
+    override fun align(size: IntSize, space: IntSize, layoutDirection: LayoutDirection): IntOffset {
+        return IntOffset(0, com.xxxx.emby_tv.util.EmbyPresentation.ratingTopPx(space.height, size.height))
+    }
 }
 
 private fun remoteKey(event: KeyEvent): PlayerKey {

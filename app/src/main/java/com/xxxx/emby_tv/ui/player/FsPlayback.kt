@@ -5,10 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Surface
-import android.os.Build
-import com.debugly.fsplayer.audio.FsPassthroughLog
 import com.debugly.fsplayer.player.FSPlayer
-import com.xxxx.emby_tv.data.remote.ClientLogText
 import com.debugly.fsplayer.player.FSSubtitlePreference
 import com.debugly.fsplayer.player.IMediaPlayer
 import com.debugly.fsplayer.player.misc.FSTrackInfo
@@ -218,7 +215,6 @@ class FsPlayback(private val appContext: Context) {
         onEngine {
             val wait = awaitPreviousAudio()
             if (!wait.idle) {
-                noteEngine("audio release still busy after ${wait.waitedMs}ms; refusing overlapping open")
                 dispatchError("${AUDIO_RELEASE}: previous output still closing waitedMs=${wait.waitedMs}")
                 return@onEngine
             }
@@ -241,10 +237,6 @@ class FsPlayback(private val appContext: Context) {
         this.playbackSpeed = speed
         this.jocHint = joc && !downmixStereo
         this.passthroughEnabled = passthrough && speed == 1f && !downmixStereo
-        noteEngine(
-            "playback-open startMs=$startMs softwareVideo=$preferSoftwareVideo passthrough=${this.passthroughEnabled} " +
-                deviceSnapshot()
-        )
         swapEngine()
     }
 
@@ -290,7 +282,6 @@ class FsPlayback(private val appContext: Context) {
     fun forcePcm(resumeMs: Long) {
         val currentUrl = url ?: return
         passthroughRequested = false
-        FsPassthroughLog.note("audio format switch to pcm reason=player-reopen")
         open(currentUrl, headers, resumeMs, passthrough = false, joc = false)
     }
 
@@ -523,12 +514,10 @@ class FsPlayback(private val appContext: Context) {
             FSPlayer()
         } catch (error: UnsatisfiedLinkError) {
             Log.e(TAG, "libfsplayer.so failed to load", error)
-            noteEngine("fatal engine-create stage=native-setup UnsatisfiedLinkError: ${error.stackTraceToString()}")
             dispatchError("${PlaybackErrorPolicy.ENGINE_CREATE}: ${error.message ?: "libfsplayer.so"}")
             return
         } catch (error: Error) {
             Log.e(TAG, "engine create failed", error)
-            noteEngine("fatal engine-create stage=native-setup ${error.javaClass.name}: ${error.stackTraceToString()}")
             dispatchError("${PlaybackErrorPolicy.ENGINE_CREATE}: ${error.message ?: error.javaClass.simpleName}")
             return
         }
@@ -562,7 +551,6 @@ class FsPlayback(private val appContext: Context) {
      */
     private fun detachNative(player: FSPlayer?): AudioReleaseWait {
         if (player == null) return AudioReleaseWait(idle = true, waitedMs = 0L)
-        noteEngine("audio release begin")
         AudioDeviceGate.begin {
             try {
                 player.setSurface(null)
@@ -574,16 +562,11 @@ class FsPlayback(private val appContext: Context) {
             } catch (error: Exception) {
                 Log.w(TAG, "release failed", error)
             }
-            noteEngine("audio release worker done")
         }
         val onMain = Looper.myLooper() == Looper.getMainLooper()
         if (!joinsNativeRelease(onMain))
             return AudioReleaseWait(idle = false, waitedMs = 0L)
         val wait = awaitPreviousAudio()
-        if (!wait.idle)
-            noteEngine("audio release still busy after ${wait.waitedMs}ms")
-        else
-            noteEngine("audio release done after ${wait.waitedMs}ms")
         return wait
     }
 
@@ -629,10 +612,6 @@ class FsPlayback(private val appContext: Context) {
         // Shader fallback only. Hardware HDR-to-SDR stays on MediaCodec and
         // the configure hook sends color-transfer-request.
         val videoHardware = if (mapHdrToSdr || preferSoftwareVideo) 0L else 1L
-        noteEngine(
-            "video-decoder mediacodec=$videoHardware hdrShader=$mapHdrToSdr software=$preferSoftwareVideo " +
-                "hdrWindow=$hdrWindowOutput vulkanHdr=$vulkanHdrOutput aacAc3=$aacAc3"
-        )
         player.setOption(
             FSPlayer.OPT_CATEGORY_PLAYER,
             "hdr-window-output",
@@ -932,17 +911,6 @@ class FsPlayback(private val appContext: Context) {
 
     private fun dispatchVideoDecoder(name: String) {
         dispatch { it.onVideoDecoder(name) }
-    }
-
-    private fun deviceSnapshot(): String {
-        val abis = Build.SUPPORTED_ABIS.joinToString(",")
-        return "manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} abi=$abis " +
-            "hardware=${Build.HARDWARE} board=${Build.BOARD} sdk=${Build.VERSION.SDK_INT} " +
-            "release=${Build.VERSION.RELEASE} glesRoute=${VendorVideoRoute.current()}"
-    }
-
-    private fun noteEngine(line: String) {
-        FsPassthroughLog.note(ClientLogText.redact(line))
     }
 
     private fun dispatch(block: (Listener) -> Unit) {

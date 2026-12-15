@@ -150,37 +150,37 @@ class ClientLogTextTest {
     }
 
     @Test
-    fun settingsUploadsManuallyAndColdStartDoesNot() {
+    fun playbackDoesNotWriteOrUploadALog() {
         val roots = listOf(File("app/src/main"), File("src/main"), File("../app/src/main"))
         val root = roots.firstOrNull { it.isDirectory } ?: error("missing app sources")
         val kotlin = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
         val app = kotlin.first { it.name == "App.kt" }.readText()
-        val uploader = kotlin.first { it.name == "ClientLogUploader.kt" }.readText()
-        assertTrue(app.contains("FsPassthroughLog.attach"))
-        assertFalse(app.contains("uploadPending"))
+        assertFalse(kotlin.any { it.name == "ClientLogUploader.kt" })
+        assertFalse(app.contains("FsPassthroughLog"))
         assertFalse(app.contains("ClientLogUploader"))
-        assertFalse(uploader.contains("fun rotate"))
-        assertFalse(uploader.contains("uploadPendingAsync"))
-        assertTrue(uploader.contains("ClientLogText.endpoint"))
-        assertTrue(uploader.contains("ClientLogText.jsonBody"))
-        assertTrue(uploader.contains("fun uploadCurrentAsync"))
-        assertTrue(uploader.contains("FsPassthroughLog.snapshot"))
-        val manual = uploader.substring(uploader.indexOf("fun uploadCurrent("), uploader.indexOf("private class Account"))
-        assertTrue(manual.contains("pending.delete()"))
-        assertFalse(manual.contains("live.delete"))
+        assertTrue(app.contains("setDefaultUncaughtExceptionHandler"))
+        assertTrue(app.contains("error_proxy_connection"))
         val screen = File(root, "java/com/xxxx/emby_tv/ui/SettingsScreen.kt").readText()
-        val server = screen.indexOf("\"服务器\" ->")
-        val button = screen.indexOf("上传播放日志")
-        val proxy = screen.indexOf("\"代理\" ->")
-        assertTrue(server >= 0 && button > server && proxy > button)
-        assertTrue(screen.contains("uploadCurrentAsync"))
-        assertTrue(screen.contains("已上传"))
-        assertTrue(screen.contains("请先登录"))
-        assertTrue(screen.contains("暂无播放日志"))
-        assertTrue(screen.contains("上传失败，请检查网络或登录状态"))
-        assertFalse(screen.contains("apiKey"))
-        assertFalse(uploader.contains("playbackSpeed"))
-        assertFalse(uploader.contains("hdrToSdr"))
-        assertFalse(uploader.contains("passthroughEnabled"))
+        assertFalse(screen.contains("上传播放日志"))
+        assertFalse(screen.contains("uploadCurrentAsync"))
+        assertFalse(screen.contains("已上传"))
+        assertFalse(screen.contains("暂无播放日志"))
+        val player = File(root, "java/com/xxxx/emby_tv/ui/PlayerScreen.kt").readText()
+        assertFalse(player.contains("FsPassthroughLog"))
+        val nativeRoots = listOf(
+            File("third_party/fsplayer/ijkmedia/ijksdl/android/android_audiotrack.c"),
+            File("../third_party/fsplayer/ijkmedia/ijksdl/android/android_audiotrack.c"),
+            File("../../third_party/fsplayer/ijkmedia/ijksdl/android/android_audiotrack.c"),
+        )
+        val native = nativeRoots.first { it.isFile }.readText()
+        assertTrue(native.contains("fs_playback_log_enabled = 0"))
+        assertTrue(native.contains("if (!fs_playback_log_enabled || !line)"))
+        val loggerRoots = listOf(
+            File("third_party/fsplayer/android/fsplayer/src/main/java/com/debugly/fsplayer/audio/FsPassthroughLog.java"),
+            File("../third_party/fsplayer/android/fsplayer/src/main/java/com/debugly/fsplayer/audio/FsPassthroughLog.java"),
+        )
+        val logger = loggerRoots.first { it.isFile }.readText()
+        val enqueue = logger.substring(logger.indexOf("void enqueue"), logger.indexOf("byte[] data"))
+        assertTrue(enqueue.contains("if (file == null)"))
     }
 }

@@ -1,7 +1,5 @@
 package com.xxxx.emby_tv.ui.player
 
-import com.debugly.fsplayer.audio.FsPassthroughLog
-
 /**
  * One GLES failure stays on hardware decode: width at least 3840 and height
  * at least 2072, PQ, chroma location HEVC type 2 (top-left), and no HDR10
@@ -17,7 +15,6 @@ object HdrVisibility {
     fun noteDecision(line: String) {
         if (line == lastDecisionLine) return
         lastDecisionLine = line
-        FsPassthroughLog.note(line)
     }
 
     fun hardwareOes(

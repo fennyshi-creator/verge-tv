@@ -6,6 +6,7 @@ import com.xxxx.emby_tv.ui.home.HomeMark
 import com.xxxx.emby_tv.ui.home.HomeMask
 import com.xxxx.emby_tv.ui.home.HomeStyle
 import com.xxxx.emby_tv.util.EmbyPresentation
+import com.xxxx.emby_tv.util.VersionControl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -45,6 +46,21 @@ class Release267Test {
         assertNull(EmbyPresentation.ratingLine(EmbyPresentation.playbackRating(" ", null, " ")))
         assertEquals(0f, EmbyPresentation.ratingAlpha(-1))
         assertEquals(0f, EmbyPresentation.ratingAlpha(5000))
+        assertEquals(340, EmbyPresentation.ratingTopPx(1080, 40))
+        assertEquals(0, EmbyPresentation.ratingTopPx(0, 40))
+        assertTrue(EmbyPresentation.ratingTopPx(1080, 40) > 28)
+    }
+
+    @Test
+    fun versionConfirmReturnsToPlayAndKeepsTheResolutionLabel() {
+        assertEquals(null, EmbyPresentation.versionConfirmFocusSlot(menuWasOpen = false))
+        assertEquals(0, EmbyPresentation.versionConfirmFocusSlot(menuWasOpen = true))
+        assertFalse(EmbyPresentation.versionConfirmStartsPlayback())
+        assertTrue(EmbyPresentation.versionShowsLabel(focused = false))
+        assertEquals(
+            VersionControl.Label,
+            EmbyPresentation.versionControl(2, focused = false, menuOpen = false),
+        )
     }
 
     @Test
