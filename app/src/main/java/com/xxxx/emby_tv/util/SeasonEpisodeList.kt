@@ -25,4 +25,12 @@ object SeasonEpisodeList {
                 .thenBy { it.id.orEmpty() },
         )
     }
+
+    /** The next episode in this season. The last episode has none. */
+    fun nextAfter(episodes: List<BaseItemDto>, currentId: String?): BaseItemDto? {
+        if (currentId.isNullOrBlank()) return null
+        val index = episodes.indexOfFirst { it.id == currentId }
+        if (index < 0) return null
+        return episodes.getOrNull(index + 1)
+    }
 }

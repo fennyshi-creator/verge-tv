@@ -526,3 +526,67 @@ int fs_diag_format_read(char *out, int out_cap, int session, int64_t t_ms,
              session, (long long) t_ms, (long long) (dur_us / 1000), result, stream, pkt_bytes);
     return 1;
 }
+
+int fs_diag_interval_replaced(int same_serial, int pts_ok, double pts_delta,
+                              double max_frame_duration)
+{
+    if (!same_serial || !pts_ok)
+        return 1;
+    if (pts_delta <= 0.0 || pts_delta > max_frame_duration)
+        return 1;
+    return 0;
+}
+
+int fs_diag_interval_from_prev(int replaced, long long used_ms, long long prev_used_ms)
+{
+    long long delta;
+    if (!replaced || used_ms < 0 || prev_used_ms < 0)
+        return 0;
+    delta = used_ms - prev_used_ms;
+    if (delta < 0)
+        delta = -delta;
+    return delta <= 1;
+}
+
+int fs_diag_flush_output_fresh(int pts_valid, long long pts_ms, long long target_ms)
+{
+    if (!pts_valid)
+        return 0;
+    if (target_ms < 0)
+        return 1;
+    return pts_ms + 500 >= target_ms;
+}
+
+int fs_diag_flush_output_stale(int pts_valid, long long pts_ms, long long target_ms)
+{
+    if (!pts_valid || target_ms < 0)
+        return 0;
+    return pts_ms + 500 < target_ms;
+}
+
+int fs_diag_format_av_second(char *out, int out_cap,
+                             int session, int64_t t_ms,
+                             int vid_valid, long long vid_pts_ms,
+                             int aud_valid, long long aud_ms,
+                             int drop_early, int drop_late,
+                             int frame_w, int frame_h, int disp_w, int disp_h,
+                             long long interval_ms, long long pts_delta_ms,
+                             int interval_replaced, int interval_from_prev,
+                             long long flush_age_ms, int flush_stale)
+{
+    long long vid = vid_valid ? vid_pts_ms : -1;
+    long long aud = aud_valid ? aud_ms : -1;
+    long long diff = (vid_valid && aud_valid) ? vid_pts_ms - aud_ms : -1;
+    if (!out || out_cap < 64)
+        return 0;
+    snprintf(out, (size_t) out_cap,
+             "av sync session=%d t=%lld vid_pts_ms=%lld aud_ms=%lld diff_ms=%lld "
+             "drop_early=%d drop_late=%d frame_w=%d frame_h=%d disp_w=%d disp_h=%d "
+             "interval_ms=%lld pts_delta_ms=%lld interval_replaced=%d interval_from_prev=%d "
+             "flush_age_ms=%lld flush_stale=%d",
+             session, (long long) t_ms, vid, aud, diff,
+             drop_early, drop_late, frame_w, frame_h, disp_w, disp_h,
+             interval_ms, pts_delta_ms, interval_replaced ? 1 : 0, interval_from_prev ? 1 : 0,
+             flush_age_ms, flush_stale);
+    return 1;
+}

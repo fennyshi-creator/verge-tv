@@ -5,6 +5,7 @@
  */
 #include "fs_gles_renderer.h"
 #include "libavutil/pixfmt.h"
+#include "libavutil/pixdesc.h"
 #include "libswscale/swscale.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -18,6 +19,7 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -83,7 +85,9 @@ struct FSGLESRenderer {
     float tex_matrix[16];
     AVFrame *mc_last; /* Retains identity: allocator cannot recycle a redisplayed buffer. */
     unsigned long oes_frames, cpu_uploads;
+    int oes_fail_n;
     int mc_failed;
+    uint8_t *dropped_buffer;
 #ifdef FS_GLES_ANDROID_CODEC
     jclass mc_class;
     jobject mc_helper, mc_surface;
@@ -274,6 +278,47 @@ static GLuint program_pair(const char *vertex, const char *fs)
 static GLuint program(const char *fs)
 {
     return program_pair(vertex_src, fs);
+}
+extern void fs_passthrough_log_line(const char *line);
+static void oes_fail_detail(FSGLESRenderer *r, const char *reason, int w, int h, const char *detail)
+{
+    char line[512];
+    int n;
+    if (!r || !reason)
+        return;
+    n = ++r->oes_fail_n;
+    if (n != 1)
+        return;
+    if (w < 0)
+        w = r->width;
+    if (h < 0)
+        h = r->height;
+    snprintf(line, sizeof(line),
+             "gles-oes fail reason=%s n=%d w=%d h=%d%s%s",
+             reason, n, w, h,
+             detail && detail[0] ? " " : "",
+             detail && detail[0] ? detail : "");
+    fs_passthrough_log_line(line);
+}
+static void oes_fail(FSGLESRenderer *r, const char *reason)
+{
+    oes_fail_detail(r, reason, -1, -1, NULL);
+}
+static void oes_append_name(char *out, size_t cap, const char *name)
+{
+    size_t used;
+    if (!out || cap == 0 || !name || !name[0])
+        return;
+    used = strlen(out);
+    if (used >= cap - 1)
+        return;
+    if (used > 0) {
+        out[used++] = ',';
+        out[used] = '\0';
+        if (used >= cap - 1)
+            return;
+    }
+    strncat(out, name, cap - used - 1);
 }
 #include "fs_gles_mediacodec.inc"
 static const float identity[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -1203,6 +1248,8 @@ static int present(FSGLESRenderer *r)
         return 0;
     if (!eglMakeCurrent(r->display, r->surface, r->surface, r->context)) {
         surface_failed(r, eglGetError());
+        if (r->format == AV_PIX_FMT_MEDIACODEC)
+            oes_fail(r, "makecurrent");
         return -1;
     }
     EGLint w = 0, h = 0, error = EGL_SUCCESS;
@@ -1217,18 +1264,24 @@ static int present(FSGLESRenderer *r)
         if (draw_error == GL_NO_ERROR) {
             if (eglSwapBuffers(r->display, r->surface))
                 result = 0;
-            else
+            else {
                 error = eglGetError();
+                if (r->format == AV_PIX_FMT_MEDIACODEC)
+                    oes_fail(r, "swap");
+            }
         } else {
             LOGE("scene draw failed: GL 0x%x format=%d", draw_error, r->format);
             if (r->format == AV_PIX_FMT_MEDIACODEC)
-                r->mc_failed = 1;
+                oes_fail(r, "draw");
         }
     }
     if (!eglMakeCurrent(r->display, r->pbuffer, r->pbuffer, r->context))
         result = -1;
-    if (error != EGL_SUCCESS)
+    if (error != EGL_SUCCESS) {
         surface_failed(r, error);
+        if (r->format == AV_PIX_FMT_MEDIACODEC)
+            oes_fail(r, "surface");
+    }
     return result;
 }
 int fs_gles_renderer_display(FSGLESRenderer *r, const AVFrame *frame, int dw, int dh, int rotate,

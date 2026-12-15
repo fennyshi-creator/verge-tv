@@ -89,6 +89,21 @@ class PlayerRemoteTest {
     }
 
     @Test
+    fun nextEpisodeOkConfirmsAndSkipIntroOkSkips() {
+        val next = hidden(playing = true).copy(nextEpisodePrompt = true)
+        val down = decideRemote(next, PlayerKey.Ok, KeyPhase.Down)
+        val up = decideRemote(next, PlayerKey.Ok, KeyPhase.Up)
+        assertEquals(RemoteCommand.Ignore, down.command)
+        assertTrue(down.consume)
+        assertEquals(RemoteCommand.PlayNextEpisode, up.command)
+        assertTrue(up.consume)
+        assertEquals(RemoteCommand.SeekBackward, decideRemote(next, PlayerKey.Left, KeyPhase.Down).command)
+        val skip = hidden(playing = true).copy(skipIntro = true)
+        assertEquals(RemoteCommand.SkipIntro, decideRemote(skip, PlayerKey.Ok, KeyPhase.Up).command)
+        assertEquals(RemoteCommand.Pause, decideRemote(hidden(playing = true), PlayerKey.Ok, KeyPhase.Up).command)
+    }
+
+    @Test
     fun dialogsEpisodeStripAndResumePromptPassArrowsThrough() {
         val sheet = hidden(playing = true).copy(sheetOpen = true)
         val strip = hidden(playing = true).copy(episodeStrip = true, controlsVisible = true)

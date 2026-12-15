@@ -21,6 +21,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -307,7 +310,7 @@ fun PlayerScreen(
     var restoreButton by remember { mutableIntStateOf(-1) }
     var episodeStrip by remember { mutableStateOf(false) }
     var seriesEpisodes by remember { mutableStateOf<List<BaseItemDto>>(emptyList()) }
-    var dismissNextEpisode by remember { mutableStateOf(false) }
+    var dismissNextEpisode by remember(mediaId) { mutableStateOf(false) }
     var hasPlayed by remember { mutableStateOf(false) }
     var seekTarget by remember { mutableStateOf<Long?>(null) }
     var seekOrigin by remember { mutableLongStateOf(0L) }
@@ -377,6 +380,7 @@ fun PlayerScreen(
     var introStartMs by remember { mutableStateOf<Long?>(null) }
     var introEndMs by remember { mutableStateOf<Long?>(null) }
     var showSkipIntroButton by remember { mutableStateOf(false) }
+    var skipIntroHeldOff by remember(mediaId) { mutableStateOf(false) }
     var autoSkipIntro by remember { mutableStateOf(preferencesManager.autoSkipIntro) }
     var hasAutoSkipped by remember { mutableStateOf(false) }
 
@@ -885,15 +889,30 @@ fun PlayerScreen(
             video?.colorTransfer,
             video?.codec,
         )
+        val sourcePq = com.xxxx.emby_tv.ui.player.DisplayHdr.sourceWantsHdr10(
+            video?.videoRange,
+            video?.videoRangeType,
+            video?.colorTransfer,
+            video?.codec,
+        )
+        val vendorGles = com.xxxx.emby_tv.ui.player.VendorVideoRoute.current()
+        val display = com.xxxx.emby_tv.ui.player.DisplayHdr.read(context)
+        val displayVerdict = com.xxxx.emby_tv.ui.player.DisplayHdr.verdict(display)
         val choice = com.xxxx.emby_tv.ui.player.HdrOutputPlan.choose(
             manualOn = hdrToSdr,
             sourceHdr = sourceHdr,
-            vendorGles = com.xxxx.emby_tv.ui.player.VendorVideoRoute.current(),
+            vendorGles = vendorGles,
             api = android.os.Build.VERSION.SDK_INT,
             hardwareRequestAvailable = com.xxxx.emby_tv.ui.player.HdrToneMap.hardwareRequestAvailable(),
+            displayClearHdr = displayVerdict.clearHdrTv,
+            sourcePq = sourcePq,
         )
         player.mapHdrToSdr = choice.mapHdrToSdr
         player.hdrWindowOutput = choice.windowSurface
+        player.vulkanHdrOutput = choice.vulkanHdr
+        player.hdrDisplayConfirmed = displayVerdict.clearHdrTv
+        player.hdrSdrMap = hdrToSdr
+        player.vendorGlesRoute = vendorGles
         directHdrWindow = choice.windowSurface
         if (choice.windowSurface && frameWidth <= 0) {
             frameWidth = video?.width ?: 0
@@ -901,24 +920,10 @@ fun PlayerScreen(
         }
         player.useSoftwareVideo(choice.softwareVideo)
         com.xxxx.emby_tv.ui.player.HdrToneMap.setRequestSdr(choice.requestHardwareSdr)
-        val audioPlan = audioTracks.firstOrNull { it.index == selectedAudioIndex }
         val output = currentOutputPlan()
         player.downmixStereo = output.downmixStereo
         player.passthroughRequested = !decodeAudio
         player.aacAc3 = output.aacAc3
-        com.debugly.fsplayer.audio.FsPassthroughLog.note(
-            com.xxxx.emby_tv.data.remote.ClientLogText.redact(
-                "audio-plan input codec=${audioPlan?.codec} channels=${audioPlan?.channels} " +
-                    "compat=${decoderPreference == com.xxxx.emby_tv.ui.player.AudioPolicy.FFMPEG} " +
-                    "passthroughSwitch=${if (decodeAudio) "off" else "auto"} " +
-                    "passthrough=${output.passthrough} aacAc3=${output.aacAc3} " +
-                    "downmix=${if (output.downmixStereo) "stereo" else "source"} " +
-                    "aacMode=$aacAc3Mode routeType=${routeSnapshot.type} " +
-                    "allowBitstream=$routeAllowsBitstream " +
-                    "hdrMode=${choice.mode} map=${choice.mapHdrToSdr} window=${choice.windowSurface} " +
-                    "software=${choice.softwareVideo} decoder=$decoderPreference"
-            )
-        )
     }
     // 当前播放器实例是否出现过音频输出错误（播放器重建时自动重置）
     var currentPlayerAudioError by remember { mutableStateOf(false) }
@@ -970,12 +975,10 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(player) {
-        var lastCueLog = 0L
         while (isActive) {
             val lookup = player.currentPosition
             val lookupPts = lookup + subtitleTimeOffsetMs
             val text = player.subtitleTextAt(lookupPts)
-            val cueStart = player.subtitleCueStartAt(lookupPts)
             overlaySubtitleView.value?.setCues(
                 if (text.isNullOrBlank()) {
                     emptyList()
@@ -988,13 +991,6 @@ fun PlayerScreen(
                     )
                 }
             )
-            val now = android.os.SystemClock.uptimeMillis()
-            if (now - lastCueLog >= 1000L) {
-                lastCueLog = now
-                com.debugly.fsplayer.audio.FsPassthroughLog.note(
-                    "subtitle lookup_ms=$lookupPts cue_ms=${cueStart ?: -1} offset_ms=$subtitleTimeOffsetMs"
-                )
-            }
             delay(200)
         }
     }
@@ -1540,8 +1536,9 @@ fun PlayerScreen(
         }
     }
 
-    // Play was requested and the clock is not moving. Reopen once; a second
-    // stall waits until the position actually advances before trying again.
+    // Play was requested and nothing is moving. After a seek, wait for the
+    // first new picture, up to 6 seconds. Mid-play freezes use the same
+    // 6 seconds. Reopen once; a second stall waits until the position advances.
     LaunchedEffect(player) {
         var lastPos = player.currentPosition
         var lastFrames = player.displayedFrameCount()
@@ -1550,15 +1547,46 @@ fun PlayerScreen(
         while (isActive) {
             delay(500)
             if (player.isReleased) break
-            if (!player.playWhenReady || userPaused || seekFeedback) {
+            val now = System.currentTimeMillis()
+            val frames = player.displayedFrameCount()
+            val seekWait = player.seekPictureWait(frames, now)
+            if (!player.playWhenReady || userPaused) {
                 lastPos = player.currentPosition
-                lastFrames = player.displayedFrameCount()
+                lastFrames = frames
+                stillSince = 0L
+                continue
+            }
+            if (seekWait.waiting) {
+                lastPos = player.currentPosition
+                lastFrames = frames
+                stillSince = 0L
+                if (com.xxxx.emby_tv.ui.player.StallReopen.seekWaitReopens(
+                        elapsedMs = seekWait.elapsedMs,
+                        newPicture = false,
+                        retriesRemaining = retries < FsPlayback.STALL_REOPEN_LIMIT,
+                        playRequested = true,
+                        userPaused = false,
+                    )
+                ) {
+                    retries++
+                    val pos = player.currentPosition
+                    Log.w("PlayerScreen", "seek produced no picture at $pos, reopening once")
+                    player.clearSeekPictureWait()
+                    player.reopen(pos)
+                    stillSince = now
+                }
+                continue
+            }
+            val waiting = player.seeking ||
+                player.playbackState == FsPlayback.STATE_BUFFERING ||
+                seekFeedback
+            if (waiting) {
+                lastPos = player.currentPosition
+                lastFrames = frames
                 stillSince = 0L
                 continue
             }
             val pos = player.currentPosition
-            val frames = player.displayedFrameCount()
-            val now = System.currentTimeMillis()
             val clockAdvanced = pos != lastPos
             val framesAdvanced = frames != lastFrames
             lastPos = pos
@@ -1577,8 +1605,9 @@ fun PlayerScreen(
             if (com.xxxx.emby_tv.ui.player.StallReopen.shouldReopen(
                     clockAdvanced = false,
                     framesAdvanced = false,
-                    stalledLongEnough = now - stillSince >= 2_500L,
+                    stalledLongEnough = now - stillSince >= com.xxxx.emby_tv.ui.player.StallReopen.WAIT_MS,
                     retriesRemaining = retries < FsPlayback.STALL_REOPEN_LIMIT,
+                    waitingForData = false,
                 )
             ) {
                 retries++
@@ -1589,30 +1618,30 @@ fun PlayerScreen(
         }
     }
 
-    // 片头检测和自动跳过逻辑
+    // 片头检测和自动跳过。没有片头标记时不发明时间，按钮不会出现。
     LaunchedEffect(isPlaying, position, introStartMs, introEndMs, autoSkipIntro, hasAutoSkipped) {
-        if (introStartMs != null && introEndMs != null && isPlaying) {
-            // 检查是否在片头范围内
-            val inIntroRange = position >= introStartMs!! && position < introEndMs!!
-
-            if (inIntroRange) {
-                // 如果启用了自动跳过且还未跳过，则自动跳过
-                if (autoSkipIntro && !hasAutoSkipped) {
-                    player.seekTo(introEndMs!!)
-                    hasAutoSkipped = true
-                    showSkipIntroButton = false
-                } else if (!autoSkipIntro) {
-                    // 如果未启用自动跳过，显示跳过按钮
-                    showSkipIntroButton = true
-                }
-            } else {
-                // 不在片头范围内，隐藏跳过按钮
-                if (position >= introEndMs!!) {
-                    showSkipIntroButton = false
-                }
-            }
-        } else {
+        val start = introStartMs
+        val end = introEndMs
+        if (start == null || end == null) {
             showSkipIntroButton = false
+            return@LaunchedEffect
+        }
+        val inIntroRange = position >= start && position < end
+        if (!inIntroRange) {
+            showSkipIntroButton = false
+            skipIntroHeldOff = false
+            return@LaunchedEffect
+        }
+        if (!isPlaying) {
+            showSkipIntroButton = false
+            return@LaunchedEffect
+        }
+        if (autoSkipIntro && !hasAutoSkipped) {
+            player.seekTo(end)
+            hasAutoSkipped = true
+            showSkipIntroButton = false
+        } else if (!autoSkipIntro && !skipIntroHeldOff) {
+            showSkipIntroButton = true
         }
     }
 
@@ -1926,14 +1955,19 @@ fun PlayerScreen(
     }
 
     val shownPosition = seekTarget ?: position
-    val nextEpisode = seriesEpisodes.getOrNull(seriesEpisodes.indexOfFirst { it.id == mediaId } + 1)
+    val nextEpisode = com.xxxx.emby_tv.util.SeasonEpisodeList.nextAfter(seriesEpisodes, mediaId)
     val nextPromptAt = com.xxxx.emby_tv.ui.components.nextEpisodePromptMs(
         duration,
         media.mediaSources?.firstOrNull { it.id == currentMediaSourceId }?.chapters
             ?: media.mediaSources?.firstOrNull()?.chapters,
     )
-    val showNextEpisode = nextEpisode != null && !dismissNextEpisode && duration > 0L &&
-        shownPosition >= nextPromptAt && !episodeStrip
+    // Countdown expiry returns null: hide the card, keep this episode, do not start the next one.
+    val nextCountdown = com.xxxx.emby_tv.ui.components.nextEpisodeCountdownSec(
+        duration,
+        shownPosition,
+        nextPromptAt,
+    )
+    val showNextEpisode = nextEpisode != null && !dismissNextEpisode && nextCountdown != null && !episodeStrip
 
     LaunchedEffect(chromeVisible, playerSheet, chromeTick, chromeHold, userPaused, episodeStrip, seekFeedback) {
         if (!chromeVisible || userPaused || seekFeedback || episodeStrip ||
@@ -1982,7 +2016,10 @@ fun PlayerScreen(
                         showResumeButtons = false
                         resumeButtonsShownOnce = true
                     }
-                    showSkipIntroButton -> showSkipIntroButton = false
+                    showSkipIntroButton -> {
+                        showSkipIntroButton = false
+                        skipIntroHeldOff = true
+                    }
                     else -> hideOverlay()
                 }
             }
@@ -1998,8 +2035,8 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(episodeStrip, playerSheet, showResumeButtons) {
-        if (episodeStrip || showResumeButtons ||
+    LaunchedEffect(episodeStrip, playerSheet, showResumeButtons, showNextEpisode, showSkipIntroButton) {
+        if (episodeStrip || showResumeButtons || showNextEpisode || showSkipIntroButton ||
             playerSheet != com.xxxx.emby_tv.ui.components.PlayerSheet.None
         ) {
             return@LaunchedEffect
@@ -2045,6 +2082,8 @@ fun PlayerScreen(
                         resumePrompt = showResumeButtons && playbackPositionTicks > 0,
                         seeking = seekFeedback,
                         menuFocused = menuFocused,
+                        nextEpisodePrompt = showNextEpisode,
+                        skipIntro = showSkipIntroButton && introEndMs != null && !showResumeButtons,
                     ),
                     remoteKey(event),
                     remotePhase(event),
@@ -2074,6 +2113,17 @@ fun PlayerScreen(
                         }
                     }
                     RemoteCommand.HideOverlay -> hideOverlay()
+                    RemoteCommand.PlayNextEpisode -> {
+                        if (okLatch.consume(KeyPhase.Up)) nextEpisode?.let(onNavigateToPlayer)
+                    }
+                    RemoteCommand.SkipIntro -> {
+                        val end = introEndMs
+                        if (okLatch.consume(KeyPhase.Up) && end != null) {
+                            skipIntroHeldOff = true
+                            showSkipIntroButton = false
+                            player.seekTo(end)
+                        }
+                    }
                 }
                 true
             }
@@ -2170,8 +2220,8 @@ fun PlayerScreen(
             if (!ratingLabel.isNullOrBlank() && ratingAlpha > 0.01f) {
                 Row(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 36.dp, top = 28.dp),
+                        .align(PlaybackRatingAlignment)
+                        .padding(start = 36.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -2294,13 +2344,15 @@ fun PlayerScreen(
                 SkipIntroButton(
                     introEndMs = introEndMs!!,
                     onSkip = {
+                        skipIntroHeldOff = true
                         showSkipIntroButton = false
                         player.seekTo(introEndMs!!)
                     },
                     onTimeout = {
+                        skipIntroHeldOff = true
                         showSkipIntroButton = false
                     },
-                    countdownSeconds = 5
+                    countdownSeconds = 10
                 )
             }
 
@@ -2371,7 +2423,7 @@ fun PlayerScreen(
             NextEpisodeCard(
                 visible = showNextEpisode,
                 episode = nextEpisode,
-                countdownSec = ((duration - shownPosition) / 1000L).toInt().coerceAtLeast(0),
+                countdownSec = nextCountdown ?: 0,
                 onPlay = { nextEpisode?.let(onNavigateToPlayer) },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = if (chromeVisible) 120.dp else 28.dp),
             )
@@ -2563,6 +2615,13 @@ fun PlayerScreen(
             }
         }
     } // 最外层纯黑背景 Box 闭合
+}
+
+/** Left side, with the label's center about one third down the screen. */
+private object PlaybackRatingAlignment : Alignment {
+    override fun align(size: IntSize, space: IntSize, layoutDirection: LayoutDirection): IntOffset {
+        return IntOffset(0, com.xxxx.emby_tv.util.EmbyPresentation.ratingTopPx(space.height, size.height))
+    }
 }
 
 private fun remoteKey(event: KeyEvent): PlayerKey {

@@ -211,6 +211,38 @@ SDL_AndroidImageReader *SDL_AndroidImageReader_create(int max_images)
     return r;
 }
 
+static int32_t (*g_set_buffers_data_space)(ANativeWindow *, int32_t);
+static int g_set_buffers_loaded;
+
+static int load_set_buffers_data_space(void)
+{
+    pthread_once(&g_mc_once, mc_load_library);
+    if (g_set_buffers_loaded)
+        return g_set_buffers_data_space != NULL;
+    g_set_buffers_loaded = 1;
+    if (g_mc_lib.android_handle) {
+        g_set_buffers_data_space = (int32_t (*)(ANativeWindow *, int32_t))
+            dlsym(g_mc_lib.android_handle, "ANativeWindow_setBuffersDataSpace");
+    }
+    return g_set_buffers_data_space != NULL;
+}
+
+int SDL_AndroidWindow_setDataSpace(void *window, int32_t data_space)
+{
+    if (!window)
+        return -1;
+    if (!load_set_buffers_data_space())
+        return -2;
+    return g_set_buffers_data_space((ANativeWindow *) window, data_space);
+}
+
+int SDL_AndroidImageReader_setDataSpace(SDL_AndroidImageReader *r, int32_t data_space)
+{
+    if (!r)
+        return -1;
+    return SDL_AndroidWindow_setDataSpace(r->window, data_space);
+}
+
 jobject SDL_AndroidImageReader_getSurface(JNIEnv *env, SDL_AndroidImageReader *r)
 {
     if (!env || !r || !r->window || !g_mc_lib.ANativeWindow_toSurface)

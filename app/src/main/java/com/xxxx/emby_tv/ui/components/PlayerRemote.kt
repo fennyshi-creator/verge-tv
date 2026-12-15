@@ -28,6 +28,8 @@ package com.xxxx.emby_tv.ui.components
  * - OK opens that sheet. Arrows move among the icons.
  *
  * A sheet, the episode strip, or the resume prompt keeps its own keys.
+ * While the next-episode card or skip-intro button is up, OK confirms that
+ * action. Back still dismisses the card or button first.
  * Dedicated media play, pause, and play/pause keys are not consumed.
  */
 enum class PlayerKey {
@@ -96,6 +98,8 @@ enum class RemoteCommand {
     SeekBackward,
     SeekForward,
     HideOverlay,
+    PlayNextEpisode,
+    SkipIntro,
 }
 
 /** Single-episode loop restarts. Every other finish leaves the player. */
@@ -120,6 +124,8 @@ data class RemoteContext(
     val resumePrompt: Boolean,
     val seeking: Boolean,
     val menuFocused: Boolean = false,
+    val nextEpisodePrompt: Boolean = false,
+    val skipIntro: Boolean = false,
 )
 
 data class RemoteDecision(
@@ -133,6 +139,18 @@ fun decideRemote(context: RemoteContext, key: PlayerKey, phase: KeyPhase): Remot
     }
     if (context.resumePrompt || context.sheetOpen || context.episodeStrip) {
         return RemoteDecision(RemoteCommand.Ignore, consume = false)
+    }
+    if (context.nextEpisodePrompt && key == PlayerKey.Ok) {
+        return when (phase) {
+            KeyPhase.Up -> RemoteDecision(RemoteCommand.PlayNextEpisode, consume = true)
+            else -> RemoteDecision(RemoteCommand.Ignore, consume = true)
+        }
+    }
+    if (context.skipIntro && key == PlayerKey.Ok) {
+        return when (phase) {
+            KeyPhase.Up -> RemoteDecision(RemoteCommand.SkipIntro, consume = true)
+            else -> RemoteDecision(RemoteCommand.Ignore, consume = true)
+        }
     }
     if (key == PlayerKey.Back) {
         if (phase == KeyPhase.Down && (context.controlsVisible || context.seeking)) {

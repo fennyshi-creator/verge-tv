@@ -110,6 +110,21 @@ object EmbyPresentation {
         return "分级为 $text"
     }
 
+    /** Vertical center of the rating label, as a fraction of the screen. */
+    const val RATING_SCREEN_FRACTION = 1f / 3f
+
+    /**
+     * Top of the rating label so its center sits at [fraction] of the screen.
+     * The label stays on the left; only the vertical position moves.
+     */
+    fun ratingTopPx(parentHeightPx: Int, childHeightPx: Int, fraction: Float = RATING_SCREEN_FRACTION): Int {
+        if (parentHeightPx <= 0 || childHeightPx <= 0) return 0
+        val center = (parentHeightPx * fraction).toInt()
+        val top = center - childHeightPx / 2
+        val maxTop = (parentHeightPx - childHeightPx).coerceAtLeast(0)
+        return top.coerceIn(0, maxTop)
+    }
+
     /** Fade in, hold, fade out. After that the rating stays hidden for the session. */
     fun ratingAlpha(elapsedMs: Long, fadeMs: Long = 400L, holdMs: Long = 3500L): Float {
         if (elapsedMs < 0L) return 0f
@@ -516,6 +531,14 @@ object EmbyPresentation {
 
     fun versionMenuAfterConfirm(menuOpen: Boolean): Boolean = !menuOpen
 
+    /**
+     * OK on an open version list confirms the highlighted source and returns
+     * focus to the play action. Opening the list leaves focus where it is.
+     * Slot 0 is the leftmost control: 「续看 · 还剩 …」 when the title has
+     * progress, otherwise the primary play button.
+     */
+    fun versionConfirmFocusSlot(menuWasOpen: Boolean): Int? = if (menuWasOpen) 0 else null
+
     fun runtimeTicksFor(item: BaseItemDto, source: MediaSourceInfoDto?): Long? =
         source?.runTimeTicks?.takeIf { it > 0L } ?: item.runTimeTicks
 
@@ -593,8 +616,10 @@ object EmbyPresentation {
         return Triple(runtime, resolution, audio)
     }
 
-    /** The label and the downward menu cue appear together, only while focused. */
-    fun versionShowsLabel(focused: Boolean): Boolean = focused
+    /** The selected resolution stays on the button. Leaving focus does not collapse it. */
+    fun versionShowsLabel(focused: Boolean): Boolean {
+        return true
+    }
 
     /** Same glyph as the player's multi-version button. The stacked diamond is retired. */
     fun versionUsesPlayerIcon(): Boolean = true
@@ -604,7 +629,7 @@ object EmbyPresentation {
     fun versionControl(sourceCount: Int, focused: Boolean, menuOpen: Boolean): VersionControl {
         if (!showVersionButton(sourceCount)) return VersionControl.Hidden
         if (menuOpen) return VersionControl.Menu
-        if (focused && versionShowsLabel(focused)) return VersionControl.Label
+        if (versionShowsLabel(focused)) return VersionControl.Label
         return VersionControl.Icon
     }
 

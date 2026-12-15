@@ -33,6 +33,8 @@
 #include "pipeline/ffpipeline_android.h"
 #include "ijksdl/android/android_audiotrack.h"
 #include "ijksdl/android/verge_vendor.h"
+#include "ijksdl/android/verge_vulkan_fallback.h"
+#include "ijksdl/android/vulkan/fs_vulkan_hdr.h"
 
 IjkMediaPlayer *ijkmp_android_create(int(*msg_loop)(void*))
 {
@@ -44,19 +46,25 @@ IjkMediaPlayer *ijkmp_android_create(int(*msg_loop)(void*))
         char detail[512];
         char line[640];
         int gles = verge_vendor_wants_gles_device(detail, sizeof(detail));
-        snprintf(line, sizeof(line), "video-output props %s gles=%d", detail, gles);
+        int old_platform = verge_vulkan_platform_is_old_device();
+        int reason = verge_vout_gles_reason(gles, verge_vulkan_fallback_failed(), old_platform);
+        const char *reason_name = verge_vout_gles_reason_name(reason);
+        /*
+         * OpenGL is the default, including SDR. A Vulkan failure from an
+         * earlier title must not keep this title on a stuck route.
+         */
+        verge_vulkan_fallback_clear();
+        snprintf(line, sizeof(line), "video-output props %s gles=%d old_platform=%d",
+                 detail, gles, old_platform);
         fs_passthrough_log_line(line);
-        if (gles) {
-            ALOGI("vendor match: OpenGL ES 3 video output, Vulkan instance is not created\n");
-            fs_passthrough_log_line("video-output request backend=gles3 reason=vendor-match stage=native-setup");
-            mp->ffplayer->vout = SDL_VoutAndroid_CreateForOpenGLES3();
-        } else {
-            mp->ffplayer->vout = SDL_VoutAndroid_CreateForVulkan();
-            if (mp->ffplayer->vout)
-                fs_passthrough_log_line("video-output request backend=vulkan result=created stage=native-setup");
-            else
-                fs_passthrough_log_line("video-output request backend=vulkan result=create-failed stage=native-setup");
-        }
+        snprintf(line, sizeof(line),
+                 "video-output request backend=gles3 reason=%s stage=native-setup",
+                 reason_name);
+        fs_passthrough_log_line(line);
+        ALOGI("OpenGL ES 3 video output (%s), Vulkan instance is not created\n", reason_name);
+        mp->ffplayer->vout = SDL_VoutAndroid_CreateForOpenGLES3();
+        if (!mp->ffplayer->vout)
+            fs_passthrough_log_line("video-output request backend=gles3 result=create-failed stage=native-setup");
     }
     if (!mp->ffplayer->vout)
         goto fail;
@@ -67,6 +75,7 @@ IjkMediaPlayer *ijkmp_android_create(int(*msg_loop)(void*))
      * 所有权归 ffplayer，由 ffp_destroy 里的 SDL_GPUFreeP 释放。
      */
     mp->ffplayer->gpu = SDL_VoutAndroid_GetGPU(mp->ffplayer->vout);
+    SDL_VoutAndroid_BindPlayerGPU(mp->ffplayer->vout, &mp->ffplayer->gpu);
     if (mp->ffplayer->gpu) {
         ALOGI("subtitle gpu ready\n");
     } else {
@@ -96,12 +105,44 @@ fail:
     return NULL;
 }
 
+/*
+ * setOption only writes the player dictionary. prepare copies it onto
+ * vulkan_hdr_output. setSurface runs before prepare, so read the dictionary
+ * here and store the field before the renderer creates the swapchain.
+ */
+static void ijkmp_apply_recorded_vulkan_hdr(FFPlayer *ffp)
+{
+    AVDictionaryEntry *entry;
+    int requested;
+    char line[128];
+    if (!ffp)
+        return;
+    entry = av_dict_get(ffp->player_opts, "vulkan-hdr-output", NULL, 0);
+    requested = fs_vulkan_hdr_requested(ffp->vulkan_hdr_output,
+                                        entry != NULL,
+                                        entry ? entry->value : NULL);
+    ffp->vulkan_hdr_output = requested;
+    snprintf(line, sizeof(line),
+             "hdr-output vulkan field=%d source=%s",
+             requested, entry ? "option" : "player");
+    fs_passthrough_log_line(line);
+}
+
+void ijkmp_android_push_vulkan_hdr_output(FFPlayer *ffp)
+{
+    if (!ffp || !ffp->vout)
+        return;
+    SDL_VoutAndroid_SetVulkanHdrOutput(ffp->vout, ffp->vulkan_hdr_output ? 1 : 0);
+}
+
 void ijkmp_android_set_surface_l(JNIEnv *env, IjkMediaPlayer *mp, jobject android_surface)
 {
     if (!mp || !mp->ffplayer || !mp->ffplayer->vout)
         return;
 
+    ijkmp_apply_recorded_vulkan_hdr(mp->ffplayer);
     SDL_VoutAndroid_SetHdrWindowOutput(mp->ffplayer->vout, mp->ffplayer->hdr_window_output);
+    SDL_VoutAndroid_SetVulkanHdrOutput(mp->ffplayer->vout, mp->ffplayer->vulkan_hdr_output);
     SDL_VoutAndroid_SetAndroidSurface(env, mp->ffplayer->vout, android_surface);
     ffpipeline_set_surface(env, mp->ffplayer->pipeline, android_surface);
 }

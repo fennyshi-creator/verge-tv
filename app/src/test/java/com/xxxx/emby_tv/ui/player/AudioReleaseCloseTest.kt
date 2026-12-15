@@ -12,7 +12,7 @@ class AudioReleaseCloseTest {
             File("../third_party/fsplayer/ijkmedia/ijkplayer/ff_ffplay.c"),
         ).firstOrNull { it.isFile } ?: error("missing ff_ffplay.c")
         val source = file.readText()
-        val close = source.substringAfter("static void stream_close(").substringBefore("static void video_display2")
+        val close = source.substringAfter("static int stream_close(").substringBefore("static void video_display2")
         val signal = close.indexOf("frame_queue_signal(&is->sampq)")
         val closeAudio = close.indexOf("SDL_AoutCloseAudio(ffp->aout)")
         assertTrue(signal >= 0)

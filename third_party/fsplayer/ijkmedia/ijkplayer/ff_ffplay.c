@@ -72,6 +72,9 @@
 #include "fs_iec_clock.h"
 #include "ijksdl/android/verge_vendor.h"
 #include "ijksdl/android/ijksdl_aout_android_audiotrack.h"
+#if defined(__ANDROID__)
+#include "ijksdl/android/ijksdl_vout_android_vulkan.h"
+#endif
 #include <pthread.h>
 #include <libavcodec/avcodec.h>
 #include <libavcodec/defs.h>
@@ -162,6 +165,12 @@ static void fs_diag_player_clocks(FFPlayer *ffp, int *sampq,
 
 static void fs_log_queue_wait(FFPlayer *ffp, PacketQueue *q, int64_t wait_us)
 {
+    /* Steady queue-wait traces are off. They were written on the audio path. */
+    (void) ffp;
+    (void) q;
+    (void) wait_us;
+    return;
+#if 0
     char line[512];
     int n;
     int wait_ms;
@@ -174,7 +183,8 @@ static void fs_log_queue_wait(FFPlayer *ffp, PacketQueue *q, int64_t wait_us)
         wait_ms = 0;
     ffp->audio_wait_logs++;
     n = ffp->audio_wait_logs;
-    if (n > 8 && (n % 16) != 0 && wait_ms < 200)
+    /* Short holes are not useful. Keep the long waits and the first few. */
+    if (n > 4 && wait_ms < 200)
         return;
     {
         char clocks[96];
@@ -203,6 +213,7 @@ static void fs_log_queue_wait(FFPlayer *ffp, PacketQueue *q, int64_t wait_us)
                  clocks);
     }
     fs_passthrough_log_line(line);
+#endif
 }
 
 static int packet_queue_get_or_buffering(FFPlayer *ffp, PacketQueue *q, AVPacket *pkt, int *serial, int *finished)
@@ -219,10 +230,11 @@ static int packet_queue_get_or_buffering(FFPlayer *ffp, PacketQueue *q, AVPacket
             int64_t wait_us = 0;
             int kept_playing = 0;
             if (q->is_buffer_indicator && !*finished) {
-                if (fs_passthrough_pause_on_queue_underrun(ffp->audio_passthrough_on))
+                if (fs_underrun_starts_buffering(ffp->audio_passthrough_on, ffp->aac_ac3_on))
                     ffp_toggle_buffering(ffp, 1);
                 else {
-                    /* Block for the next packet. Do not pause the IEC track. */
+                    /* IEC only. Block for the next packet. Do not enter
+                     * buffering and do not pause the track. */
                     kept_playing = 1;
                     wait_us = av_gettime_relative();
                 }
@@ -492,16 +504,187 @@ static void fs_diag_log_snapshot(FFPlayer *ffp, const char *kind)
     }
 }
 
+static void fs_diag_log_av_second(FFPlayer *ffp)
+{
+    char line[640];
+    int sampq = -1;
+    int aud_valid = 0;
+    int vid_clock_valid = 0;
+    long long aud_ms = 0;
+    long long vid_clock_ms = 0;
+    int64_t now;
+    int64_t flush_us;
+    long long flush_age = -1;
+    int flush_stale = 0;
+    int frame_valid;
+    if (!ffp)
+        return;
+    now = fs_diag_mono_us();
+    fs_diag_player_clocks(ffp, &sampq, &aud_valid, &aud_ms, &vid_clock_valid, &vid_clock_ms);
+    (void) sampq;
+    (void) vid_clock_ms;
+    (void) vid_clock_valid;
+    frame_valid = ffp->diag_shown > 0;
+    flush_us = __atomic_load_n(&ffp->diag_flush_us, __ATOMIC_RELAXED);
+    if (flush_us > 0 && !__atomic_load_n(&ffp->diag_flush_picture_logged, __ATOMIC_RELAXED)) {
+        flush_age = (long long) ((now - flush_us) / 1000);
+        flush_stale = __atomic_load_n(&ffp->diag_flush_stale, __ATOMIC_RELAXED);
+    }
+    if (!fs_diag_format_av_second(line, (int) sizeof(line),
+                                  ffp->diag_session, fs_diag_session_ms(now),
+                                  frame_valid, (long long) ffp->diag_shown_pts_ms,
+                                  aud_valid, aud_ms,
+                                  ffp->is ? ffp->is->frame_drops_early : 0,
+                                  ffp->diag_drop_late,
+                                  ffp->diag_frame_w, ffp->diag_frame_h,
+                                  ffp->diag_disp_w, ffp->diag_disp_h,
+                                  (long long) ffp->diag_interval_ms,
+                                  (long long) ffp->diag_pts_delta_ms,
+                                  ffp->diag_interval_replaced,
+                                  ffp->diag_interval_from_prev,
+                                  flush_age, flush_stale))
+        return;
+    fs_passthrough_log_line(line);
+}
+
 static void fs_diag_maybe_second(FFPlayer *ffp)
 {
     int64_t now;
-    if (!fs_diag_iec_on(ffp))
+    if (!ffp)
         return;
     now = fs_diag_mono_us();
     if (ffp->diag_last_snapshot_us != 0 && now - ffp->diag_last_snapshot_us < 1000000)
         return;
     ffp->diag_last_snapshot_us = now;
-    fs_diag_log_snapshot(ffp, "sec");
+    fs_diag_log_av_second(ffp);
+    if (fs_diag_iec_on(ffp))
+        fs_diag_log_snapshot(ffp, "sec");
+}
+
+static void fs_diag_note_interval(FFPlayer *ffp, VideoState *is, Frame *lastvp, Frame *vp, double used)
+{
+    int pts_ok;
+    double delta;
+    int replaced;
+    long long used_ms;
+    long long delta_ms;
+    long long prev;
+    if (!ffp || !is || !lastvp || !vp)
+        return;
+    pts_ok = !isnan(lastvp->pts) && !isnan(vp->pts);
+    delta = pts_ok ? vp->pts - lastvp->pts : 0.0;
+    replaced = fs_diag_interval_replaced(lastvp->frame_serial == vp->frame_serial,
+                                         pts_ok, delta, is->max_frame_duration);
+    used_ms = (long long) (used * 1000.0);
+    delta_ms = pts_ok ? (long long) (delta * 1000.0) : -1;
+    prev = (long long) ffp->diag_interval_ms;
+    ffp->diag_interval_ms = used_ms;
+    ffp->diag_pts_delta_ms = delta_ms;
+    ffp->diag_interval_replaced = replaced;
+    ffp->diag_interval_from_prev = fs_diag_interval_from_prev(replaced, used_ms, prev);
+}
+
+static void fs_diag_on_video_flush(FFPlayer *ffp, Decoder *d)
+{
+    char line[256];
+    int hw;
+    int64_t now;
+    if (!ffp || !d || !d->avctx)
+        return;
+    hw = d->avctx->hw_device_ctx != NULL || d->avctx->pix_fmt == AV_PIX_FMT_MEDIACODEC;
+    now = fs_diag_mono_us();
+    __atomic_store_n(&ffp->diag_flush_us, now, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_serial, d->pkt_serial, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_hw, hw, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_out, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_stale, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_out_closed, hw ? 0 : 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&ffp->diag_flush_picture_logged, 0, __ATOMIC_RELAXED);
+    snprintf(line, sizeof(line),
+             "video-flush t=%lld serial=%d hw=%d target_ms=%lld",
+             (long long) fs_diag_session_ms(now),
+             d->pkt_serial,
+             hw,
+             (long long) __atomic_load_n(&ffp->diag_seek_target_ms, __ATOMIC_RELAXED));
+    fs_passthrough_log_line(line);
+    if (!hw) {
+        fs_passthrough_log_line(
+            "video-flush-output continued=0 stale=0 since_flush_ms=0 fresh_pts_ms=-1 hw=0");
+    }
+}
+
+static void fs_diag_on_video_output(FFPlayer *ffp, AVFrame *frame)
+{
+    int64_t flush_us;
+    int pts_valid;
+    long long pts_ms;
+    long long target;
+    int out_n;
+    int stale_n;
+    char line[320];
+    if (!ffp || !frame)
+        return;
+    flush_us = __atomic_load_n(&ffp->diag_flush_us, __ATOMIC_RELAXED);
+    if (flush_us == 0 || __atomic_load_n(&ffp->diag_flush_out_closed, __ATOMIC_RELAXED))
+        return;
+    if (frame->format != AV_PIX_FMT_MEDIACODEC && !frame->hw_frames_ctx)
+        return;
+    pts_valid = frame->pts != AV_NOPTS_VALUE && ffp->is && ffp->is->video_st;
+    pts_ms = -1;
+    if (pts_valid)
+        pts_ms = (long long) (frame->pts * av_q2d(ffp->is->video_st->time_base) * 1000.0);
+    target = (long long) __atomic_load_n(&ffp->diag_seek_target_ms, __ATOMIC_RELAXED);
+    if (fs_diag_flush_output_fresh(pts_valid, pts_ms, target)) {
+        out_n = __atomic_load_n(&ffp->diag_flush_out, __ATOMIC_RELAXED);
+        stale_n = __atomic_load_n(&ffp->diag_flush_stale, __ATOMIC_RELAXED);
+        __atomic_store_n(&ffp->diag_flush_out_closed, 1, __ATOMIC_RELAXED);
+        snprintf(line, sizeof(line),
+                 "video-flush-output continued=%d stale=%d since_flush_ms=%lld fresh_pts_ms=%lld hw=1",
+                 out_n, stale_n,
+                 (long long) ((fs_diag_mono_us() - flush_us) / 1000),
+                 pts_ms);
+        fs_passthrough_log_line(line);
+        return;
+    }
+    __atomic_add_fetch(&ffp->diag_flush_out, 1, __ATOMIC_RELAXED);
+    if (fs_diag_flush_output_stale(pts_valid, pts_ms, target))
+        __atomic_add_fetch(&ffp->diag_flush_stale, 1, __ATOMIC_RELAXED);
+}
+
+static void fs_diag_on_flush_picture(FFPlayer *ffp, Frame *vp)
+{
+    int64_t flush_us;
+    char line[320];
+    long long pts_ms;
+    if (!ffp || !vp)
+        return;
+    flush_us = __atomic_load_n(&ffp->diag_flush_us, __ATOMIC_RELAXED);
+    if (flush_us == 0 || __atomic_load_n(&ffp->diag_flush_picture_logged, __ATOMIC_RELAXED))
+        return;
+    __atomic_store_n(&ffp->diag_flush_picture_logged, 1, __ATOMIC_RELAXED);
+    pts_ms = isnan(vp->pts) ? -1 : (long long) (vp->pts * 1000.0);
+    snprintf(line, sizeof(line),
+             "video-flush-picture ms=%lld w=%d h=%d disp_w=%d disp_h=%d pts_ms=%lld",
+             (long long) ((fs_diag_mono_us() - flush_us) / 1000),
+             vp->width, vp->height,
+             vp->disp_w > 0 ? vp->disp_w : vp->width,
+             vp->disp_h > 0 ? vp->disp_h : vp->height,
+             pts_ms);
+    fs_passthrough_log_line(line);
+}
+
+int fs_aac_seek_quiet(void *player)
+{
+    FFPlayer *ffp = player;
+    return ffp && ffp->aac_seek_quiet ? 1 : 0;
+}
+
+static void fs_aac_seek_quiet_end(FFPlayer *ffp)
+{
+    if (!ffp || !ffp->aac_seek_quiet)
+        return;
+    ffp->aac_seek_quiet = 0;
+    SDL_AoutWake(ffp->aout);
 }
 
 static FsAacAc3Clock *fs_ac3_clock(FFPlayer *ffp)
@@ -523,7 +706,6 @@ static void fs_ac3_publish(FFPlayer *ffp)
     VideoState *is;
     const char *source = "startup";
     double presented;
-    char line[384];
     if (!ffp || !ffp->is || !ffp->aac_ac3_on)
         return;
     is = ffp->is;
@@ -534,45 +716,22 @@ static void fs_ac3_publish(FFPlayer *ffp)
         fs_aac_ac3_clock_reset(clock);
         ffp->aac_clock_serial = is->audio_clock_serial;
     }
+    /* Parked on the seek target until the new picture is displayed.
+     * After that, the clock follows the output, as in 1.0.33. */
+    if (!fs_seek_audio_clock_runs(!ffp->aac_seek_quiet, is->pause_req))
+        return;
     presented = fs_aac_ac3_clock_presented(clock, &source);
     if (isnan(presented))
         return;
     set_clock_at(&is->audclk, presented, is->audio_clock_serial, av_gettime_relative() / 1000000.0);
     sync_clock_to_slave(&is->extclk, &is->audclk);
-    if (clock->accepted >= 1536 && ((clock->accepted / 1536) % 32) == 0) {
-        snprintf(line, sizeof(line),
-                 "aac-ac3 clock source=%s reason=%s head_valid=%d head_raw=%u ts_status=%d "
-                 "ts_frame=%lld ts_nano=%lld accepted=%lld played=%lld queued_bound=%lld cap=%d "
-                 "cap_frames=%lld cap_valid=%d presented_ms=%lld serial=%d paused=%d speed=%.3f",
-                 source, clock->reason, clock->head_valid, clock->head_raw, clock->ts_status,
-                 (long long)clock->ts_frame, (long long)clock->ts_nano,
-                 (long long)clock->accepted, (long long)clock->published,
-                 (long long)fs_aac_ac3_clock_queued_bytes(clock), clock->cap_bytes,
-                 (long long)clock->cap_frames_raw, clock->cap_frames_valid,
-                 (long long)(presented * 1000.0), is->audio_clock_serial, is->paused,
-                 is->audclk.speed);
-        fs_passthrough_log_line(line);
-    }
 }
 
 void fs_ac3_note_display(void *player, double frame_pts)
 {
-    FFPlayer *ffp = player;
-    VideoState *is;
-    int64_t now;
-    char line[192];
-    if (!ffp || !ffp->aac_ac3_on || !ffp->is || isnan(frame_pts))
-        return;
-    is = ffp->is;
-    now = av_gettime_relative();
-    if (ffp->aac_disp_log_us != 0 && now - ffp->aac_disp_log_us < 1000000)
-        return;
-    ffp->aac_disp_log_us = now;
-    snprintf(line, sizeof(line),
-             "aac-ac3 display frame_pts_ms=%lld aud_ms=%lld render=scheduled-buffer",
-             (long long)(frame_pts * 1000.0),
-             (long long)(isnan(get_clock(&is->audclk)) ? -1 : get_clock(&is->audclk) * 1000.0));
-    fs_passthrough_log_line(line);
+    /* Periodic picture/clock lines are off during playback. */
+    (void) player;
+    (void) frame_pts;
 }
 
 void fs_ac3_client_on_written(void *player, int bytes, int head, int head_valid,
@@ -619,10 +778,6 @@ void fs_iec_audclk_on_write(void *player, int written,
     long long anchor_ms;
     const char *source = "uncalibrated-iec";
     double presented;
-    double aud;
-    double vid;
-    int64_t now_us;
-    char line[320];
     if (!fs_diag_iec_on(ffp) || !ffp->is)
         return;
     is = ffp->is;
@@ -654,23 +809,6 @@ void fs_iec_audclk_on_write(void *player, int written,
     is->audclk.paused = is->paused ? 1 : 0;
     ffp->iec_clock_write_us = fs_diag_mono_us();
     ffp->iec_clock_set = 1;
-    now_us = av_gettime_relative();
-    if (clock && (ffp->iec_ts_log_us == 0 || now_us - ffp->iec_ts_log_us >= 1000000)) {
-        ffp->iec_ts_log_us = now_us;
-        aud = get_clock(&is->audclk);
-        vid = get_clock(&is->vidclk);
-        snprintf(line, sizeof(line),
-                 "iec clock source=%s status=%d ts_frame=%lld ts_nano=%lld rate_hz=%.0f "
-                 "accepted=%lld played=%lld presented_ms=%lld vid_ms=%lld diff_ms=%lld",
-                 source, clock->ts_status,
-                 (long long)clock->ts_frame, (long long)clock->ts_nano, clock->rate_hz,
-                 (long long)(clock->bursts * 6144),
-                 (long long)(clock->calibrated ? clock->unwrap : -1),
-                 (long long)(presented * 1000.0),
-                 (long long)(isnan(vid) ? -1 : vid * 1000.0),
-                 (long long)((isnan(vid) || isnan(aud)) ? -1 : (vid - aud) * 1000.0));
-        fs_passthrough_log_line(line);
-    }
 }
 
 static void fs_iec_hold_drained_clock(FFPlayer *ffp)
@@ -941,6 +1079,7 @@ static int decoder_decode_frame(FFPlayer *ffp, Decoder *d, AVFrame *frame, AVSub
                             } else if (!ffp->decoder_reorder_pts) {
                                 frame->pts = frame->pkt_dts;
                             }
+                            fs_diag_on_video_output(ffp, frame);
 
 #if FFP_APPLE_MOBILE_HWDEC_RECOVERY
                             if (d->replay_discard_through_pts != AV_NOPTS_VALUE &&
@@ -1049,6 +1188,8 @@ static int decoder_decode_frame(FFPlayer *ffp, Decoder *d, AVFrame *frame, AVSub
                     
                 if (old_serial != d->pkt_serial) {
                     avcodec_flush_buffers(d->avctx);
+                    if (d->avctx->codec_type == AVMEDIA_TYPE_VIDEO)
+                        fs_diag_on_video_flush(ffp, d);
                     if (d->bsf)
                         av_bsf_flush(d->bsf);
                     d->finished = 0;
@@ -1238,6 +1379,49 @@ static int ff_apply_subtitle_stream_change(FFPlayer *ffp)
     return r;
 }
 
+#if defined(__ANDROID__)
+/* Drop a Vulkan subtitle texture before the device is destroyed, then draw
+ * the same frame with OpenGL. One attempt; a second failure is not retried. */
+static void fs_android_apply_vout_fallback(FFPlayer *ffp, Frame *vp, SDL_TextureOverlay **sub_overlay)
+{
+    if (!ffp || !ffp->vout || !vp || !sub_overlay)
+        return;
+    if (!SDL_VoutAndroid_FallbackPending(ffp->vout))
+        return;
+    SDL_TextureOverlay_Release(sub_overlay);
+    if (!SDL_VoutAndroid_TakePendingFallback(ffp->vout))
+        return;
+    if (ffp->is && ffp->is->ffSub && ffp->subtitle_mix &&
+        ff_sub_get_current_stream(ffp->is->ffSub, NULL) >= 0) {
+        ff_sub_get_texture(ffp->is->ffSub, vp->pts, ffp->gpu, sub_overlay);
+    }
+}
+#endif
+
+#if defined(__ANDROID__)
+static int fs_android_hold_for_direct_window(FFPlayer *ffp, AVFrame *frame);
+static void fs_android_drop_hw_buffer(AVFrame *frame);
+
+/* MediaCodec frames often leave color fields unspecified. Copy the stream
+ * tags so the Vulkan path can tell PQ/BT.2020 from SDR. Does not convert. */
+static void fs_android_stamp_hw_color(FFPlayer *ffp, AVFrame *frame)
+{
+    AVCodecParameters *par;
+    if (!ffp || !ffp->is || !frame || frame->format != AV_PIX_FMT_MEDIACODEC)
+        return;
+    if (!ffp->is->video_st || !(par = ffp->is->video_st->codecpar))
+        return;
+    if (frame->color_trc == AVCOL_TRC_UNSPECIFIED)
+        frame->color_trc = par->color_trc;
+    if (frame->colorspace == AVCOL_SPC_UNSPECIFIED)
+        frame->colorspace = par->color_space;
+    if (frame->color_primaries == AVCOL_PRI_UNSPECIFIED)
+        frame->color_primaries = par->color_primaries;
+    if (frame->color_range == AVCOL_RANGE_UNSPECIFIED)
+        frame->color_range = par->color_range;
+}
+#endif
+
 static void video_image_display2(FFPlayer *ffp)
 {
     VideoState *is = ffp->is;
@@ -1270,7 +1454,24 @@ static void video_image_display2(FFPlayer *ffp)
                 SDL_Delay(20);
             }
         }
+#if defined(__ANDROID__)
+        fs_android_stamp_hw_color(ffp, vp->frame);
+        if (fs_android_hold_for_direct_window(ffp, vp->frame)) {
+            /* Return the decoder buffer before the read thread reopens.
+             * Holding it here stalls MediaCodec and the next title. */
+            fs_android_drop_hw_buffer(vp->frame);
+            SDL_TextureOverlay_Release(&sub_overlay);
+            return;
+        }
+        fs_android_apply_vout_fallback(ffp, vp, &sub_overlay);
+#endif
         SDL_VoutDisplayYUVOverlay(ffp->vout, vp, sub_overlay);
+#if defined(__ANDROID__)
+        if (SDL_VoutAndroid_FallbackPending(ffp->vout)) {
+            fs_android_apply_vout_fallback(ffp, vp, &sub_overlay);
+            SDL_VoutDisplayYUVOverlay(ffp->vout, vp, sub_overlay);
+        }
+#endif
         SDL_TextureOverlay_Release(&sub_overlay);
         __atomic_add_fetch(&ffp->stat.displayed_frame_count, 1, __ATOMIC_RELAXED);
 
@@ -1731,6 +1932,7 @@ static void stream_toggle_pause_l(FFPlayer *ffp, int pause_on)
         touches_sink = 0;
     } else {
         is->paused = is->audclk.paused = is->vidclk.paused = is->extclk.paused = pause_on;
+        SDL_AoutNotePauseOrigin(ffp->aout, fs_sink_pause_origin(is));
         SDL_AoutPauseAudio(ffp->aout, pause_on);
         SDL_AoutSetDevicePause(ffp->aout, pause_on && is->pause_req);
     }
@@ -1922,6 +2124,7 @@ retry:
             if (is->viddec.finished == is->videoq.serial && is->viddec.after_seek_frame) {
                 int du = (int)(SDL_GetTickHR() - is->viddec.start_seek_time);
                 is->viddec.after_seek_frame = 0;
+                fs_aac_seek_quiet_end(ffp);
                 ffp_notify_msg2(ffp, FFP_MSG_AFTER_SEEK_FIRST_FRAME, du);
             }
             //when no video frame can step display,need pause play,otherwise cause FFP_MSG_COMPLETED.
@@ -1975,6 +2178,7 @@ retry:
             
             /* compute nominal last_duration */
             last_duration = vp_duration(is, lastvp, vp);
+            fs_diag_note_interval(ffp, is, lastvp, vp, last_duration);
             delay = compute_target_delay(ffp, last_duration, is);
             
             //This strategy is only used when the audio track delay is set and not step and not step_on_seeking, otherwise step play failed.
@@ -1987,6 +2191,7 @@ retry:
                     if (!isnan(vp->pts))
                         update_video_pts(is, vp->pts, vp->pos, vp->frame_serial);
                     SDL_UnlockMutex(is->pictq.mutex);
+                    ffp->diag_drop_late++;
                     frame_queue_next(&is->pictq);
                     goto retry;
                 }
@@ -2039,18 +2244,26 @@ retry:
                 
                 duration = vp_duration(is, vp, nextvp);
                 if(!is->step && (ffp->framedrop > 0 || (ffp->framedrop && get_master_sync_type(is) != AV_SYNC_VIDEO_MASTER)) && time > is->frame_timer + duration) {
+                    ffp->diag_drop_late++;
                     frame_queue_next(&is->pictq);
                     ff_sub_drop_old_frames(is->ffSub);
                     goto retry;
                 }
             }
             
-            if (fs_diag_iec_on(ffp) && !isnan(vp->pts)) {
+            if (!isnan(vp->pts)) {
                 ffp->diag_shown++;
                 ffp->diag_shown_pts_ms = (int64_t) (vp->pts * 1000.0);
             }
+            ffp->diag_frame_w = vp->width;
+            ffp->diag_frame_h = vp->height;
+            ffp->diag_disp_w = vp->disp_w > 0 ? vp->disp_w : vp->width;
+            ffp->diag_disp_h = vp->disp_h > 0 ? vp->disp_h : vp->height;
+            fs_diag_on_flush_picture(ffp, vp);
             frame_queue_next(&is->pictq);
             is->force_refresh = 1;
+            if (ffp->aac_seek_quiet && vp->frame_serial == is->videoq.serial)
+                fs_aac_seek_quiet_end(ffp);
 
             SDL_LockMutex(ffp->is->play_mutex);
             if (is->step) {
@@ -4215,6 +4428,7 @@ static int audio_open(FFPlayer *opaque, AVChannelLayout *wanted_channel_layout, 
     static const int next_sample_rates[] = {0, 44100, 48000, 96000, 192000};
     int next_sample_rate_idx = FF_ARRAY_ELEMS(next_sample_rates) - 1;
     int wanted_nb_channels = wanted_channel_layout->nb_channels;
+    int stereo_if_multichannel_fails = 0;
     
     env = SDL_getenv("SDL_AUDIO_CHANNELS");
     if (env) {
@@ -4275,9 +4489,10 @@ static int audio_open(FFPlayer *opaque, AVChannelLayout *wanted_channel_layout, 
         int opened = 0;
         int opened_encoding = 0;
         int ti;
+        /* IEC61937 only. A rejected open decodes; it does not pack bursts into PCM. */
         norder = fs_passthrough_open_order(ffp->audio_passthrough_encoding,
                                            ffp->audio_passthrough_joc,
-                                           verge_vendor_verified_iec_device() ? 0 : 1,
+                                           0,
                                            order, 2);
         memset(&pt_spec, 0, sizeof(pt_spec));
         if (pt_wanted.freq != 32000 && pt_wanted.freq != 44100 && pt_wanted.freq != 48000)
@@ -4390,29 +4605,40 @@ static int audio_open(FFPlayer *opaque, AVChannelLayout *wanted_channel_layout, 
                 return pt_spec.size > 0 ? (int) pt_spec.size : 65536;
             }
         }
-        ffp->audio_passthrough_on = 0;
-        ffp->audio_passthrough_encoding = 0;
-        ffp->audio_passthrough_fallback = 1;
-        if (verge_vendor_verified_iec_device() &&
-            (ffp->audio_open_codec_id == AV_CODEC_ID_EAC3)) {
-            ffp->iec_passthrough_refused = 1;
-            fs_passthrough_log_line("audio passthrough unavailable profile=verified reason=iec13-open-failed");
-            return -1;
-        }
-        av_log(NULL, AV_LOG_WARNING,
-               "audio passthrough rejected; decoding to stereo PCM\n");
-        fs_passthrough_log_line("audio format switch to pcm reason=iec-open-rejected");
-        /*
-         * A 5.1 PCM AudioTrack open hangs some Android TV HALs. Passthrough
-         * was the multichannel path. The decode fallback stays stereo so
-         * prepare can finish and the picture stays up. AAC never comes
-         * through this branch.
-         */
-        if (wanted_nb_channels > 2) {
-            wanted_nb_channels = 2;
-            wanted_spec.channels = 2;
-            av_channel_layout_uninit(wanted_channel_layout);
-            av_channel_layout_default(wanted_channel_layout, 2);
+        {
+            FsEncodedOpenFailure failed = fs_encoded_open_failure(
+                ffp->audio_open_codec_id, wanted_nb_channels,
+                verge_vendor_verified_iec_device());
+            char line[200];
+            ffp->audio_passthrough_on = 0;
+            ffp->audio_passthrough_encoding = 0;
+            ffp->audio_passthrough_fallback = 1;
+            if (failed.stop) {
+                ffp->iec_passthrough_refused = 1;
+                fs_passthrough_log_line("audio passthrough unavailable profile=verified reason=iec13-open-failed");
+                return -1;
+            }
+            if (failed.pcm_channels > 0 && failed.pcm_channels != wanted_nb_channels) {
+                wanted_nb_channels = failed.pcm_channels;
+                wanted_spec.channels = failed.pcm_channels;
+                av_channel_layout_uninit(wanted_channel_layout);
+                av_channel_layout_default(wanted_channel_layout, failed.pcm_channels);
+            }
+            stereo_if_multichannel_fails = failed.stereo_on_failure;
+            if (ffp->audio_open_codec_id == AV_CODEC_ID_EAC3) {
+                av_log(NULL, AV_LOG_WARNING,
+                       "audio passthrough rejected; decoding to %d-channel PCM\n",
+                       wanted_nb_channels);
+                snprintf(line, sizeof(line),
+                         "audio format switch to pcm reason=iec-open-rejected channels=%d",
+                         wanted_nb_channels);
+            } else {
+                av_log(NULL, AV_LOG_WARNING,
+                       "audio passthrough rejected; decoding to stereo PCM\n");
+                snprintf(line, sizeof(line),
+                         "audio format switch to pcm reason=iec-open-rejected");
+            }
+            fs_passthrough_log_line(line);
         }
     }
     if (ffp->aac_ac3 && fs_speed_is_one(ffp) &&
@@ -4471,7 +4697,18 @@ static int audio_open(FFPlayer *opaque, AVChannelLayout *wanted_channel_layout, 
             return -1;
         av_log(NULL, AV_LOG_WARNING, "SDL_OpenAudio (%d channels, %d Hz)\n",
                wanted_spec.channels, wanted_spec.freq);
-        wanted_spec.channels = next_nb_channels[FFMIN(7, wanted_spec.channels)];
+        if (stereo_if_multichannel_fails && wanted_spec.channels > 2) {
+            char line[160];
+            snprintf(line, sizeof(line),
+                     "audio pcm channels=%d rejected fallback=stereo",
+                     wanted_spec.channels);
+            fs_passthrough_log_line(line);
+            wanted_nb_channels = 2;
+            wanted_spec.channels = 2;
+            stereo_if_multichannel_fails = 0;
+        } else {
+            wanted_spec.channels = next_nb_channels[FFMIN(7, wanted_spec.channels)];
+        }
         if (!wanted_spec.channels) {
             wanted_spec.freq = next_sample_rates[next_sample_rate_idx--];
             wanted_spec.channels = wanted_nb_channels;
@@ -4562,6 +4799,12 @@ static int hw_decoder_init(AVCodecContext * ctx, const AVCodecHWConfig* config) 
 #include "ijksdl/android/ijksdl_android_jni.h"
 #include "ijksdl/android/ijksdl_vout_android_vulkan.h"
 
+_Static_assert(AVCOL_TRC_SMPTE2084 == FS_HDR_TRC_PQ, "pq transfer");
+_Static_assert(AVCOL_TRC_ARIB_STD_B67 == FS_HDR_TRC_HLG, "hlg transfer");
+_Static_assert(AVCOL_PRI_BT2020 == FS_HDR_PRI_BT2020, "bt2020 primaries");
+_Static_assert(AVCOL_SPC_BT2020_NCL == FS_HDR_SPC_BT2020_NCL, "bt2020 ncl");
+_Static_assert(AVCOL_SPC_BT2020_CL == FS_HDR_SPC_BT2020_CL, "bt2020 cl");
+
 /*
  * FFmpeg 把 MediaCodec 实现成独立解码器（h264_mediacodec / hevc_mediacodec ...），
  * 原生解码器（h264 等）的 hw_configs 里并不包含它，所以硬解必须换用这些解码器。
@@ -4594,9 +4837,80 @@ static int ffp_android_mediacodec_wanted(FFPlayer *ffp, enum AVCodecID id)
     }
 }
 
+static void fs_android_drop_hw_buffer(AVFrame *frame)
+{
+    if (!frame || frame->format != AV_PIX_FMT_MEDIACODEC || !frame->data[3])
+        return;
+    av_mediacodec_release_buffer((AVMediaCodecBuffer *)frame->data[3], 0);
+}
+
+static void fs_android_log_frame_color(FFPlayer *ffp, const AVFrame *frame,
+                                       const char *action, int direct)
+{
+    char line[420];
+    const char *trc;
+    const char *primaries;
+    const char *space;
+    int hdr;
+    if (!ffp || !frame)
+        return;
+    trc = av_color_transfer_name(frame->color_trc);
+    primaries = av_color_primaries_name(frame->color_primaries);
+    space = av_color_space_name(frame->colorspace);
+    hdr = fs_hdr_frame_is_hdr(frame->color_trc, frame->color_primaries, frame->colorspace);
+    snprintf(line, sizeof(line),
+             "hdr-output frame source=%s trc=%s(%d) primaries=%s(%d) colorspace=%s(%d) "
+             "display=%s map=%d direct=%d action=%s",
+             hdr ? "hdr" : "sdr",
+             trc ? trc : "unknown", (int)frame->color_trc,
+             primaries ? primaries : "unknown", (int)frame->color_primaries,
+             space ? space : "unknown", (int)frame->colorspace,
+             ffp->hdr_display_confirmed ? "hdr" : "not-hdr",
+             ffp->hdr_sdr_map ? 1 : 0,
+             direct,
+             action ? action : "keep");
+    fs_passthrough_log_line(line);
+}
+
 /*
- * 2160p PQ, chroma top-left, no HDR10 static metadata. The GLES window is
- * black on an SDR display. Keep MediaCodec and sample OES. Color may be gray.
+ * Refresh thread. Returns 1 when this frame must not be drawn: the read
+ * thread will reopen the decoder onto the window. Returning the buffer
+ * here keeps MediaCodec from stalling the next title.
+ */
+static int fs_android_hold_for_direct_window(FFPlayer *ffp, AVFrame *frame)
+{
+    int hdr;
+    if (!ffp || !frame)
+        return 0;
+    if (__atomic_load_n(&ffp->hdr_window_reopen_req, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&ffp->hdr_window_reopen_busy, __ATOMIC_ACQUIRE))
+        return 1;
+    if (ffp->hdr_window_reopen_done || ffp->vendor_gles_route || ffp->hdr_window_output) {
+        if (!ffp->hdr_frame_logged) {
+            ffp->hdr_frame_logged = 1;
+            fs_android_log_frame_color(ffp, frame, "keep", ffp->hdr_window_output ? 1 : 0);
+        }
+        return 0;
+    }
+    hdr = fs_hdr_frame_is_hdr(frame->color_trc, frame->color_primaries, frame->colorspace);
+    if (!hdr || !fs_hdr_direct_window(1, ffp->hdr_display_confirmed, ffp->hdr_sdr_map)) {
+        if (!ffp->hdr_frame_logged) {
+            ffp->hdr_frame_logged = 1;
+            fs_android_log_frame_color(ffp, frame, "keep", 0);
+        }
+        return 0;
+    }
+    ffp->hdr_frame_logged = 2;
+    fs_android_log_frame_color(ffp, frame, "reopen-window", 0);
+    __atomic_store_n(&ffp->hdr_window_reopen_req, 1, __ATOMIC_RELEASE);
+    return 1;
+}
+
+/*
+ * 4K PQ, chroma top-left, no HDR10 static metadata. Height is codecpar
+ * height: the cropped picture (2072 for this encode) or a taller padded
+ * coded height. The GLES window is black on an SDR display. Keep MediaCodec
+ * and sample OES. Color may be gray.
  */
 static void fs_hdr_apply_gles_oes(FFPlayer *ffp, const AVCodecContext *avctx, const AVStream *st)
 {
@@ -4619,19 +4933,57 @@ static void fs_hdr_apply_gles_oes(FFPlayer *ffp, const AVCodecContext *avctx, co
         }
     }
 #endif
-    oes = fs_hdr_gles_hardware_oes(
-        st->codecpar->width, st->codecpar->height,
-        st->codecpar->color_trc == AVCOL_TRC_SMPTE2084,
-        st->codecpar->chroma_location == AVCHROMA_LOC_TOPLEFT,
-        mastering, cll, fall);
+    {
+        char failed[160];
+        char line[640];
+        const char *trc = av_color_transfer_name(st->codecpar->color_trc);
+        const char *primaries = av_color_primaries_name(st->codecpar->color_primaries);
+        const char *space = av_color_space_name(st->codecpar->color_space);
+        const char *chroma = av_chroma_location_name(st->codecpar->chroma_location);
+        int pq = st->codecpar->color_trc == AVCOL_TRC_SMPTE2084;
+        int top_left = st->codecpar->chroma_location == AVCHROMA_LOC_TOPLEFT;
+        oes = fs_hdr_gles_hardware_oes_reasons(
+            failed, sizeof(failed),
+            st->codecpar->width, st->codecpar->height,
+            pq, top_left, mastering, cll, fall);
+        snprintf(line, sizeof(line),
+                 "hdr-output gate result=%s w=%d h=%d trc=%s(%d) primaries=%s(%d) "
+                 "colorspace=%s(%d) chroma=%s(%d) mastering=%d cll=%d fall=%d failed=%s",
+                 oes ? "pass" : "fail",
+                 st->codecpar->width, st->codecpar->height,
+                 trc ? trc : "unknown", (int)st->codecpar->color_trc,
+                 primaries ? primaries : "unknown", (int)st->codecpar->color_primaries,
+                 space ? space : "unknown", (int)st->codecpar->color_space,
+                 chroma ? chroma : "unknown", (int)st->codecpar->chroma_location,
+                 mastering, cll, fall, failed);
+        fs_passthrough_log_line(line);
+    }
     if (!ffp->vout)
         return;
-    SDL_VoutAndroid_SetAllowPqOes(ffp->vout, oes);
-    if (!oes)
+    if (fs_hdr_keep_direct_window(ffp->hdr_window_output, ffp->hdr_display_confirmed,
+                                 ffp->vendor_gles_route)) {
+        SDL_VoutAndroid_SetAllowPqOes(ffp->vout, 0);
+        fs_passthrough_log_line(
+            "hdr-output route result=window reason=hdr-display direct=1 "
+            "source=open display=hdr map=0 allow_pq_oes=0");
         return;
-    ffp->hdr_window_output = 0;
-    SDL_VoutAndroid_SetHdrWindowOutput(ffp->vout, 0);
-    fs_passthrough_log_line("hdr-output path=oes hardware reason=2160-pq-topleft");
+    }
+    SDL_VoutAndroid_SetAllowPqOes(ffp->vout, oes);
+    if (oes) {
+        ffp->hdr_window_output = 0;
+        SDL_VoutAndroid_SetHdrWindowOutput(ffp->vout, 0);
+        fs_passthrough_log_line("hdr-output path=oes hardware reason=2160-pq-topleft");
+        return;
+    }
+    if (!ffp->hdr_window_output) {
+        /* SDR, unknown, or HDR-to-SDR. The redraw path has to show a picture. */
+        SDL_VoutAndroid_SetAllowPqOes(ffp->vout, 1);
+        fs_passthrough_log_line(
+            "hdr-output route result=gles reason=picture direct=0 allow_pq_oes=1");
+        return;
+    }
+    fs_passthrough_log_line(
+        "hdr-output route result=window reason=vendor direct=1 allow_pq_oes=0");
 }
 
 /* 硬解时只接受 MediaCodec 输出格式，解码结果留在 GPU 侧。 */
@@ -5358,6 +5710,49 @@ static double max_buffer_size(FFPlayer *ffp)
 }
 
 /* this thread gets the stream from the disk or the network */
+#if defined(__ANDROID__)
+/* Read thread only. Closes the video decoder, so it must not run on that thread. */
+static void fs_android_reopen_direct_window(FFPlayer *ffp)
+{
+    VideoState *is;
+    int stream;
+    long pos;
+    if (!ffp || ffp->hdr_window_reopen_done)
+        return;
+    is = ffp->is;
+    if (!is)
+        return;
+    __atomic_store_n(&ffp->hdr_window_reopen_busy, 1, __ATOMIC_RELEASE);
+    if (ffp->vendor_gles_route ||
+        !fs_hdr_direct_window(1, ffp->hdr_display_confirmed, ffp->hdr_sdr_map)) {
+        __atomic_store_n(&ffp->hdr_window_reopen_busy, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    ffp->hdr_window_reopen_done = 1;
+    ffp->hdr_window_output = 1;
+    av_dict_set(&ffp->player_opts, "hdr-window-output", "1", 0);
+    if (ffp->vout) {
+        SDL_VoutAndroid_SetHdrWindowOutput(ffp->vout, 1);
+        SDL_VoutAndroid_SetAllowPqOes(ffp->vout, 0);
+    }
+    fs_passthrough_log_line(
+        "hdr-output route result=window reason=decoded-frame direct=1 "
+        "source=hdr display=hdr map=0");
+    stream = is->video_stream;
+    if (stream < 0) {
+        __atomic_store_n(&ffp->hdr_window_reopen_busy, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    pos = ffp_get_current_position_l(ffp);
+    stream_component_close(ffp, stream);
+    if (stream_component_open(ffp, stream) == 0)
+        ffp_seek_to_l(ffp, pos);
+    else
+        fs_passthrough_log_line("hdr-output route result=window reason=decoded-frame open=failed");
+    __atomic_store_n(&ffp->hdr_window_reopen_busy, 0, __ATOMIC_RELEASE);
+}
+#endif
+
 static int read_thread(void *arg)
 {
     FFPlayer *ffp = arg;
@@ -5711,7 +6106,11 @@ static int read_thread(void *arg)
     for (;;) {
         if (is->abort_request)
             break;
-        fs_diag_maybe_second(ffp);
+#if defined(__ANDROID__)
+        if (__atomic_exchange_n(&ffp->hdr_window_reopen_req, 0, __ATOMIC_ACQ_REL))
+            fs_android_reopen_direct_window(ffp);
+#endif
+        /* Per-second av-sync snapshots are off. They used to run on this thread. */
 #if CONFIG_RTSP_DEMUXER || CONFIG_MMSH_PROTOCOL
         if (is->paused &&
                 (!strcmp(ic->iformat->name, "rtsp") ||
@@ -5746,6 +6145,9 @@ static int read_thread(void *arg)
                 snprintf(line, sizeof(line), "audio seek apply id=%d target_ms=%lld",
                          seek_id_copy, (long long) fftime_to_milliseconds(seek_pos_copy));
                 fs_passthrough_log_line(line);
+                __atomic_store_n(&ffp->diag_seek_target_ms,
+                                 (int64_t) fftime_to_milliseconds(seek_pos_copy),
+                                 __ATOMIC_RELAXED);
             }
             int64_t seek_target_origin = seek_pos_copy;
             int64_t seek_target = seek_pos_copy;
@@ -5801,15 +6203,16 @@ static int read_thread(void *arg)
                 } else {
                    set_clock(&is->extclk, seek_target_origin / (double)AV_TIME_BASE, 0);
                 }
-                /* Passthrough only. extra_delay (the lip-sync hold) stays on
-                 * the clocks. PCM seek does not snap here. */
-                if (ffp->audio_passthrough_on || ffp->aac_ac3_on) {
+                /* IEC and AAC-to-AC-3 park both clocks on the target.
+                 * PCM leaves them for the next decoded sample. */
+                if (fs_seek_parks_both_clocks(ffp->audio_passthrough_on, ffp->aac_ac3_on)) {
                     double snapped = seek_target_origin / (double) AV_TIME_BASE;
                     if (is->audio_stream >= 0)
                         set_clock(&is->audclk, snapped, is->audioq.serial);
                     if (is->video_stream >= 0)
                         set_clock(&is->vidclk, snapped, is->videoq.serial);
                 }
+                ffp->aac_seek_quiet = (ffp->aac_ac3_on && is->video_stream >= 0) ? 1 : 0;
 
                 is->latest_video_seek_load_serial = is->videoq.serial;
                 is->latest_audio_seek_load_serial = is->audioq.serial;
@@ -5880,6 +6283,7 @@ static int read_thread(void *arg)
                     is->viddec.after_seek_frame = 0;
                     ffp_notify_msg2(ffp, FFP_MSG_AFTER_SEEK_FIRST_FRAME, du);
                 }
+                fs_aac_seek_quiet_end(ffp);
             }
         }
         if (is->queue_attachments_req) {
@@ -5933,7 +6337,7 @@ static int read_thread(void *arg)
                             ffp->diag_byte_cap_n++;
                             ffp->diag_byte_cap_span_ms += ffp->diag_sleep.closed_span_ms;
                         } else {
-                            fs_passthrough_log_line_buffered(line);
+                            (void) line;
                         }
                     }
                 }
@@ -5956,7 +6360,7 @@ static int read_thread(void *arg)
                     ffp->diag_byte_cap_n++;
                     ffp->diag_byte_cap_span_ms += ffp->diag_sleep.closed_span_ms;
                 } else {
-                    fs_passthrough_log_line_buffered(line);
+                    (void) line;
                 }
             }
         }
@@ -6017,10 +6421,9 @@ static int read_thread(void *arg)
                         else
                             stream = "other";
                     }
-                    if (fs_diag_format_read(line, (int) sizeof(line), ffp->diag_session,
+                    (void) fs_diag_format_read(line, (int) sizeof(line), ffp->diag_session,
                                             fs_diag_session_ms(fs_diag_mono_us()),
-                                            dur, ret, stream, bytes))
-                        fs_passthrough_log_line_buffered(line);
+                                            dur, ret, stream, bytes);
                 }
             }
         }
@@ -6280,9 +6683,8 @@ static int read_thread(void *arg)
  fail:
     {
         char line[640];
-        if (fs_diag_sleep_close(&ffp->diag_sleep, ffp->diag_session, ffp->diag_epoch_us,
-                                fs_diag_mono_us(), line, (int) sizeof(line)))
-            fs_passthrough_log_line_buffered(line);
+        (void) fs_diag_sleep_close(&ffp->diag_sleep, ffp->diag_session, ffp->diag_epoch_us,
+                                fs_diag_mono_us(), line, (int) sizeof(line));
         fs_passthrough_log_sync();
     }
     if (ic && !is->ic)
@@ -6864,6 +7266,19 @@ static void ffp_show_dict(FFPlayer *ffp, const char *tag, AVDictionary *dict)
     }
 }
 
+#if defined(__ANDROID__)
+extern void ijkmp_android_push_vulkan_hdr_output(FFPlayer *ffp);
+static void ffp_push_vulkan_hdr_output(FFPlayer *ffp)
+{
+    ijkmp_android_push_vulkan_hdr_output(ffp);
+}
+#else
+static void ffp_push_vulkan_hdr_output(FFPlayer *ffp)
+{
+    (void)ffp;
+}
+#endif
+
 #if CONFIG_VIDEO_AVFILTER
 static void resetVideoFilter(FFPlayer *ffp, const char *filter) {
     av_freep(&ffp->vfilters);
@@ -6896,6 +7311,9 @@ int ffp_prepare_async_l(FFPlayer *ffp, const char *file_name)
     av_log(NULL, AV_LOG_INFO, "===================\n");
 
     av_opt_set_dict(ffp, &ffp->player_opts);
+    /* The surface may already own an 8-bit swapchain. Push the flag that
+     * prepare just copied so the next frame rebuilds HDR10 when it was asked. */
+    ffp_push_vulkan_hdr_output(ffp);
     if (!ffp->aout) {
         ffp->aout = ffpipeline_open_audio_output(ffp->pipeline, ffp);
         if (!ffp->aout)
@@ -7488,6 +7906,7 @@ int ffp_reload_video_stream(FFPlayer *ffp)
 
         // Sync dynamic player options from options dictionary to struct fields
         av_opt_set_dict(ffp, &ffp->player_opts);
+        ffp_push_vulkan_hdr_output(ffp);
         
         if (is->video_stream >= 0) {
             stream_component_close(ffp, is->video_stream);

@@ -5,10 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Surface
-import android.os.Build
-import com.debugly.fsplayer.audio.FsPassthroughLog
 import com.debugly.fsplayer.player.FSPlayer
-import com.xxxx.emby_tv.data.remote.ClientLogText
 import com.debugly.fsplayer.player.FSSubtitlePreference
 import com.debugly.fsplayer.player.IMediaPlayer
 import com.debugly.fsplayer.player.misc.FSTrackInfo
@@ -77,6 +74,8 @@ class FsPlayback(private val appContext: Context) {
     @Volatile private var surface: Surface? = null
     @Volatile private var released = false
     @Volatile private var seekInFlight = false
+    @Volatile private var seekPictureSince = 0L
+    @Volatile private var seekPictureBaseline = -1L
     @Volatile private var subtitleResolved = true
     private val gate = Any()
 
@@ -95,8 +94,16 @@ class FsPlayback(private val appContext: Context) {
     /** Vendor GLES path only. HDR on that path, or one video-decode retry. */
     var preferSoftwareVideo: Boolean = false
         private set
-    /** GLES devices send HDR MediaCodec to the window surface instead of the SDR OES texture. */
+    /** HDR MediaCodec renders to the window instead of the GLES redraw path. */
     var hdrWindowOutput: Boolean = false
+    /** Kept for the log. Video output does not request a Vulkan HDR10 swapchain. */
+    var vulkanHdrOutput: Boolean = false
+    /** Display query said this panel can take HDR. Unknown and SDR stay false. */
+    var hdrDisplayConfirmed: Boolean = false
+    /** User HDR-to-SDR switch. Direct window stays off while this is set. */
+    var hdrSdrMap: Boolean = false
+    /** Dune/Realtek allowlist. Sony and Xiaomi stay false. */
+    var vendorGlesRoute: Boolean = false
     /** Decode multichannel AAC and re-encode AC-3. Never set for AC-3 or E-AC-3 sources. */
     var aacAc3: Boolean = false
     var jocHint: Boolean = false
@@ -113,6 +120,35 @@ class FsPlayback(private val appContext: Context) {
     private var localSubtitlePath: String? = null
     private var subtitleGeneration = 0
     @Volatile private var subtitleCues: List<SubtitleCue> = emptyList()
+
+    /** True from seekTo until the player reports the seek finished. */
+    val seeking: Boolean
+        get() = seekInFlight
+
+    /**
+     * Still waiting for the first picture after [seekTo]. Survives
+     * SEEK_COMPLETE, which can report ready before that picture exists.
+     * A changed frame count ends the wait.
+     */
+    fun seekPictureWait(displayedFrames: Long, nowMs: Long): SeekPictureWait {
+        val since = seekPictureSince
+        if (since == 0L) return SeekPictureWait(waiting = false, elapsedMs = 0L)
+        val baseline = seekPictureBaseline
+        if (baseline >= 0L && displayedFrames != baseline) {
+            seekPictureSince = 0L
+            seekPictureBaseline = -1L
+            return SeekPictureWait(waiting = false, elapsedMs = 0L)
+        }
+        return SeekPictureWait(
+            waiting = true,
+            elapsedMs = (nowMs - since).coerceAtLeast(0L),
+        )
+    }
+
+    fun clearSeekPictureWait() {
+        seekPictureSince = 0L
+        seekPictureBaseline = -1L
+    }
 
     val isPlaying: Boolean
         get() = try {
@@ -179,7 +215,6 @@ class FsPlayback(private val appContext: Context) {
         onEngine {
             val wait = awaitPreviousAudio()
             if (!wait.idle) {
-                noteEngine("audio release still busy after ${wait.waitedMs}ms; refusing overlapping open")
                 dispatchError("${AUDIO_RELEASE}: previous output still closing waitedMs=${wait.waitedMs}")
                 return@onEngine
             }
@@ -202,10 +237,6 @@ class FsPlayback(private val appContext: Context) {
         this.playbackSpeed = speed
         this.jocHint = joc && !downmixStereo
         this.passthroughEnabled = passthrough && speed == 1f && !downmixStereo
-        noteEngine(
-            "playback-open softwareVideo=$preferSoftwareVideo passthrough=${this.passthroughEnabled} " +
-                deviceSnapshot()
-        )
         swapEngine()
     }
 
@@ -251,7 +282,6 @@ class FsPlayback(private val appContext: Context) {
     fun forcePcm(resumeMs: Long) {
         val currentUrl = url ?: return
         passthroughRequested = false
-        FsPassthroughLog.note("audio format switch to pcm reason=player-reopen")
         open(currentUrl, headers, resumeMs, passthrough = false, joc = false)
     }
 
@@ -316,6 +346,8 @@ class FsPlayback(private val appContext: Context) {
 
     fun seekTo(positionMs: Long) {
         val target = positionMs.coerceAtLeast(0L)
+        seekPictureBaseline = displayedFrameCount()
+        seekPictureSince = System.currentTimeMillis()
         onEngine {
             if (released) return@onEngine
             seekInFlight = true
@@ -482,12 +514,10 @@ class FsPlayback(private val appContext: Context) {
             FSPlayer()
         } catch (error: UnsatisfiedLinkError) {
             Log.e(TAG, "libfsplayer.so failed to load", error)
-            noteEngine("fatal engine-create stage=native-setup UnsatisfiedLinkError: ${error.stackTraceToString()}")
             dispatchError("${PlaybackErrorPolicy.ENGINE_CREATE}: ${error.message ?: "libfsplayer.so"}")
             return
         } catch (error: Error) {
             Log.e(TAG, "engine create failed", error)
-            noteEngine("fatal engine-create stage=native-setup ${error.javaClass.name}: ${error.stackTraceToString()}")
             dispatchError("${PlaybackErrorPolicy.ENGINE_CREATE}: ${error.message ?: error.javaClass.simpleName}")
             return
         }
@@ -521,7 +551,6 @@ class FsPlayback(private val appContext: Context) {
      */
     private fun detachNative(player: FSPlayer?): AudioReleaseWait {
         if (player == null) return AudioReleaseWait(idle = true, waitedMs = 0L)
-        noteEngine("audio release begin")
         AudioDeviceGate.begin {
             try {
                 player.setSurface(null)
@@ -533,16 +562,11 @@ class FsPlayback(private val appContext: Context) {
             } catch (error: Exception) {
                 Log.w(TAG, "release failed", error)
             }
-            noteEngine("audio release worker done")
         }
         val onMain = Looper.myLooper() == Looper.getMainLooper()
         if (!joinsNativeRelease(onMain))
             return AudioReleaseWait(idle = false, waitedMs = 0L)
         val wait = awaitPreviousAudio()
-        if (!wait.idle)
-            noteEngine("audio release still busy after ${wait.waitedMs}ms")
-        else
-            noteEngine("audio release done after ${wait.waitedMs}ms")
         return wait
     }
 
@@ -588,14 +612,30 @@ class FsPlayback(private val appContext: Context) {
         // Shader fallback only. Hardware HDR-to-SDR stays on MediaCodec and
         // the configure hook sends color-transfer-request.
         val videoHardware = if (mapHdrToSdr || preferSoftwareVideo) 0L else 1L
-        noteEngine(
-            "video-decoder mediacodec=$videoHardware hdrShader=$mapHdrToSdr software=$preferSoftwareVideo " +
-                "hdrWindow=$hdrWindowOutput aacAc3=$aacAc3"
-        )
         player.setOption(
             FSPlayer.OPT_CATEGORY_PLAYER,
             "hdr-window-output",
             if (hdrWindowOutput) 1L else 0L,
+        )
+        player.setOption(
+            FSPlayer.OPT_CATEGORY_PLAYER,
+            "vulkan-hdr-output",
+            if (vulkanHdrOutput) 1L else 0L,
+        )
+        player.setOption(
+            FSPlayer.OPT_CATEGORY_PLAYER,
+            "hdr-display-confirmed",
+            if (hdrDisplayConfirmed) 1L else 0L,
+        )
+        player.setOption(
+            FSPlayer.OPT_CATEGORY_PLAYER,
+            "hdr-sdr-map",
+            if (hdrSdrMap) 1L else 0L,
+        )
+        player.setOption(
+            FSPlayer.OPT_CATEGORY_PLAYER,
+            "vendor-gles-route",
+            if (vendorGlesRoute) 1L else 0L,
         )
         player.setOption(
             FSPlayer.OPT_CATEGORY_PLAYER,
@@ -871,17 +911,6 @@ class FsPlayback(private val appContext: Context) {
 
     private fun dispatchVideoDecoder(name: String) {
         dispatch { it.onVideoDecoder(name) }
-    }
-
-    private fun deviceSnapshot(): String {
-        val abis = Build.SUPPORTED_ABIS.joinToString(",")
-        return "manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} abi=$abis " +
-            "hardware=${Build.HARDWARE} board=${Build.BOARD} sdk=${Build.VERSION.SDK_INT} " +
-            "release=${Build.VERSION.RELEASE} glesRoute=${VendorVideoRoute.current()}"
-    }
-
-    private fun noteEngine(line: String) {
-        FsPassthroughLog.note(ClientLogText.redact(line))
     }
 
     private fun dispatch(block: (Listener) -> Unit) {

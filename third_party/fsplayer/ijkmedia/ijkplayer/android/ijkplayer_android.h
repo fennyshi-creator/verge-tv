@@ -38,6 +38,13 @@ typedef struct ijkmp_android_media_format_context {
 IjkMediaPlayer *ijkmp_android_create(int(*msg_loop)(void*));
 
 void ijkmp_android_set_surface(JNIEnv *env, IjkMediaPlayer *mp, jobject android_surface);
+
+/*
+ * Push FFPlayer.vulkan_hdr_output onto the Vulkan renderer.
+ * Call after av_opt_set_dict has copied player options into the struct.
+ * An 8-bit swapchain created before that copy is marked dirty and rebuilt.
+ */
+void ijkmp_android_push_vulkan_hdr_output(struct FFPlayer *ffp);
 void ijkmp_android_set_volume(JNIEnv *env, IjkMediaPlayer *mp, float left, float right);
 int  ijkmp_android_get_audio_session_id(JNIEnv *env, IjkMediaPlayer *mp);
 void ijkmp_android_set_mediacodec_select_callback(IjkMediaPlayer *mp, bool (*callback)(void *opaque, ijkmp_mediacodecinfo_context *mcc), void *opaque);

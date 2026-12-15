@@ -24,6 +24,7 @@
 #include "fs_vulkan_renderer.h"
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -55,6 +56,18 @@
 
 #include "ijksdl/ijksdl_gpu.h"
 #include "fs_vulkan_internal.h"
+#include "fs_vulkan_hdr.h"
+#include "ijksdl/android/verge_vulkan_fallback.h"
+
+extern void fs_passthrough_log_line(const char *line);
+
+static void fs_vulkan_note(const char *line)
+{
+    if (!line || !line[0])
+        return;
+    ALOGI("%s\n", line);
+    fs_passthrough_log_line(line);
+}
 
 /*
  * VK_ANDROID_external_memory_android_hardware_buffer 相关入口在 Vulkan 1.1 才
@@ -97,6 +110,7 @@ struct FSVulkanRenderer {
     VkSurfaceKHR surface;
     VkSwapchainKHR swapchain;
     VkFormat swapchain_format;
+    int swapchain_color_space;
     VkExtent2D swapchain_extent;
     uint32_t image_count;
     VkImage *swapchain_images;
@@ -147,6 +161,10 @@ struct FSVulkanRenderer {
     ANativeWindow *window;
     int surface_ready;
     int swapchain_dirty;    /* 需要（下一帧安全点）重建 surface/swapchain，例如 surface 尺寸变了或 acquire/present 返回 OUT_OF_DATE/SUBOPTIMAL */
+    int output_failed;      /* fatal present or repeated swapchain rebuild; not OUT_OF_DATE */
+    int output_fail_result; /* Vulkan result that set output_failed. 0 if none. */
+    int surface_teardown;   /* set before the window is released on the way out of playback */
+    int rebuild_failures;
 
     /* ---- MediaCodec 零拷贝通路（VK_ANDROID_external_memory_android_hardware_buffer）---- */
     int instance_11;                        /* instance 是否为 Vulkan 1.1 */
@@ -248,9 +266,17 @@ struct FSVulkanRenderer {
     int hdr_content;         /* 当前帧是 BT.2020（iOS 判定 HDR 的唯一依据）*/
     int hdr_transfer;        /* 0 线性 / 1 PQ / 2 HLG，和 iOS FSColorTransferFunc 一致 */
     int hdr_full_range;      /* 帧的 color_range 是 full */
-    int hdr_display;         /* 直显 HDR（= 内容 HDR && 允许 && 屏支持）*/
+    int hdr_display;         /* 直显 HDR（= 内容 HDR && 允许 && 屏支持）。HDR10 passthrough 不置位，避免 hdr_direct。 */
     int allow_hdr_display;   /* iOS 的 allowHDRDirectDisplay，默认允许 */
-    int display_hdr_support; /* 当前 swapchain 能否直接输出 HDR（8bit UNORM 时为 0）*/
+    int display_hdr_support; /* 仍为 0：hdr_direct 的 EDR 归一化不是把 PQ 交给电视 */
+    int has_swapchain_colorspace;
+    int hdr_output_requested; /* 清晰 HDR 电视 + PQ 片源 + 开关关闭 */
+    int hdr_output_gave_up;   /* 创建失败后留在 8bit，不再重试 */
+    int hdr_swapchain_active; /* 当前交换链是 HDR10 ST2084 */
+    int hdr_frame_logged;
+    int hdr_sw_logged;
+    int mc_ycbcr_model;
+    char hdr_fallback_reason[48];
 
     /* ---- 快照 ---- */
     volatile int   snapshot_type;      /* -1 = 没有请求 */
@@ -321,8 +347,36 @@ static VkResult create_buffer(FSVulkanRenderer *r, VkDeviceSize size,
 /* 初始化（instance / device）                                                */
 /* ------------------------------------------------------------------------- */
 
+static int instance_extension_present(const char *name)
+{
+    uint32_t count = 0;
+    VkExtensionProperties *exts;
+    int found = 0;
+    uint32_t i;
+
+    if (!name)
+        return 0;
+    if (vkEnumerateInstanceExtensionProperties(NULL, &count, NULL) != VK_SUCCESS || !count)
+        return 0;
+    exts = calloc(count, sizeof(*exts));
+    if (!exts)
+        return 0;
+    if (vkEnumerateInstanceExtensionProperties(NULL, &count, exts) == VK_SUCCESS) {
+        for (i = 0; i < count; i++) {
+            if (strcmp(exts[i].extensionName, name) == 0) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    free(exts);
+    return found;
+}
+
 static VkResult create_instance(FSVulkanRenderer *r)
 {
+    const char *extensions[3];
+    uint32_t ext_count = 0;
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = "FSPlayer",
@@ -331,20 +385,27 @@ static VkResult create_instance(FSVulkanRenderer *r)
         .engineVersion = VK_MAKE_VERSION(1, 0, 0),
         .apiVersion = VK_API_VERSION_1_1,
     };
-
-    const char *extensions[] = {
-        VK_KHR_SURFACE_EXTENSION_NAME,
-        VK_KHR_ANDROID_SURFACE_EXTENSION_NAME,
-    };
-
     VkInstanceCreateInfo ci = {
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app,
-        .enabledExtensionCount = 2,
-        .ppEnabledExtensionNames = extensions,
     };
+    VkResult res;
 
-    VkResult res = vkCreateInstance(&ci, NULL, &r->instance);
+    extensions[ext_count++] = VK_KHR_SURFACE_EXTENSION_NAME;
+    extensions[ext_count++] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
+    r->has_swapchain_colorspace = instance_extension_present("VK_EXT_swapchain_colorspace");
+    if (r->has_swapchain_colorspace)
+        extensions[ext_count++] = "VK_EXT_swapchain_colorspace";
+    ci.enabledExtensionCount = ext_count;
+    ci.ppEnabledExtensionNames = extensions;
+
+    res = vkCreateInstance(&ci, NULL, &r->instance);
+    if (res != VK_SUCCESS && r->has_swapchain_colorspace) {
+        r->has_swapchain_colorspace = 0;
+        ext_count = 2;
+        ci.enabledExtensionCount = ext_count;
+        res = vkCreateInstance(&ci, NULL, &r->instance);
+    }
     if (res == VK_SUCCESS) {
         r->instance_11 = 1;
         return res;
@@ -547,74 +608,211 @@ static VkResult create_image_view(FSVulkanRenderer *r, VkImage image, VkFormat f
     return vkCreateImageView(r->device, &vi, NULL, view);
 }
 
-static VkResult create_surface_swapchain(FSVulkanRenderer *r)
+static void log_swapchain_choice(FSVulkanRenderer *r, const char *result, const char *reason, const char *hint)
 {
-    /* 创建 Android surface */
-    VkAndroidSurfaceCreateInfoKHR sci = {
-        .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
-        .window = r->window,
-    };
-    if (vkCreateAndroidSurfaceKHR(r->instance, &sci, NULL, &r->surface) != VK_SUCCESS)
-        return VK_ERROR_INITIALIZATION_FAILED;
+    char line[320];
+    snprintf(line, sizeof(line),
+             "hdr-output vulkan result=%s reason=%s requested=%d format=%s(%d) colorspace=%s(%d) hint=%s",
+             result ? result : "sdr",
+             reason ? reason : "unknown",
+             r->hdr_output_requested ? 1 : 0,
+             fs_vulkan_format_name((int) r->swapchain_format), (int) r->swapchain_format,
+             fs_vulkan_colorspace_name(r->swapchain_color_space), r->swapchain_color_space,
+             hint ? hint : "none");
+    fs_vulkan_note(line);
+}
 
-    /* 查询 surface 能力 */
-    VkSurfaceCapabilitiesKHR caps;
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(r->physical_device, r->surface, &caps);
+static VkSurfaceFormatKHR *query_surface_formats(FSVulkanRenderer *r, uint32_t *count)
+{
+    uint32_t n = 0;
+    VkSurfaceFormatKHR *formats;
 
-    uint32_t fmt_count = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical_device, r->surface, &fmt_count, NULL);
-    VkSurfaceFormatKHR formats[16];
-    if (fmt_count > 16) fmt_count = 16;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical_device, r->surface, &fmt_count, formats);
+    *count = 0;
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical_device, r->surface, &n, NULL) != VK_SUCCESS || !n)
+        return NULL;
+    formats = calloc(n, sizeof(*formats));
+    if (!formats)
+        return NULL;
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical_device, r->surface, &n, formats) != VK_SUCCESS) {
+        free(formats);
+        return NULL;
+    }
+    *count = n;
+    return formats;
+}
 
-    VkSurfaceFormatKHR chosen = formats[0];
-    for (uint32_t i = 0; i < fmt_count; i++) {
+static void pick_sdr_format(const VkSurfaceFormatKHR *formats, uint32_t count, VkSurfaceFormatKHR *out)
+{
+    uint32_t i;
+    *out = formats[0];
+    for (i = 0; i < count; i++) {
         if (formats[i].format == VK_FORMAT_R8G8B8A8_UNORM ||
             formats[i].format == VK_FORMAT_B8G8R8A8_UNORM) {
-            chosen = formats[i];
-            break;
+            *out = formats[i];
+            return;
         }
     }
-    r->swapchain_format = chosen.format;
+}
 
-    VkExtent2D extent = caps.currentExtent;
+static VkResult finish_swapchain(FSVulkanRenderer *r, const VkSurfaceFormatKHR *chosen,
+                                 const VkSurfaceCapabilitiesKHR *caps)
+{
+    VkExtent2D extent = caps->currentExtent;
+    uint32_t image_count;
+    VkSwapchainCreateInfoKHR swci;
+    uint32_t i;
+
     if (extent.width == UINT32_MAX) {
         extent.width = 1280;
         extent.height = 720;
     }
     r->swapchain_extent = extent;
+    r->swapchain_format = chosen->format;
+    r->swapchain_color_space = (int) chosen->colorSpace;
 
-    uint32_t image_count = caps.minImageCount + 1;
-    if (caps.maxImageCount > 0 && image_count > caps.maxImageCount)
-        image_count = caps.maxImageCount;
+    image_count = caps->minImageCount + 1;
+    if (caps->maxImageCount > 0 && image_count > caps->maxImageCount)
+        image_count = caps->maxImageCount;
     r->image_count = image_count;
 
-    VkSwapchainCreateInfoKHR swci = {
-        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
-        .surface = r->surface,
-        .minImageCount = image_count,
-        .imageFormat = chosen.format,
-        .imageColorSpace = chosen.colorSpace,
-        .imageExtent = extent,
-        .imageArrayLayers = 1,
-        .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        .preTransform = caps.currentTransform,
-        .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
-        .presentMode = VK_PRESENT_MODE_FIFO_KHR,
-        .clipped = VK_TRUE,
-    };
-    if (vkCreateSwapchainKHR(r->device, &swci, NULL, &r->swapchain) != VK_SUCCESS)
+    memset(&swci, 0, sizeof(swci));
+    swci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    swci.surface = r->surface;
+    swci.minImageCount = image_count;
+    swci.imageFormat = chosen->format;
+    swci.imageColorSpace = chosen->colorSpace;
+    swci.imageExtent = extent;
+    swci.imageArrayLayers = 1;
+    swci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    swci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    swci.preTransform = caps->currentTransform;
+    swci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    swci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    swci.clipped = VK_TRUE;
+    r->swapchain = VK_NULL_HANDLE;
+    if (vkCreateSwapchainKHR(r->device, &swci, NULL, &r->swapchain) != VK_SUCCESS) {
+        r->swapchain = VK_NULL_HANDLE;
         return VK_ERROR_INITIALIZATION_FAILED;
+    }
 
     vkGetSwapchainImagesKHR(r->device, r->swapchain, &r->image_count, NULL);
     r->swapchain_images = calloc(r->image_count, sizeof(VkImage));
     r->swapchain_views = calloc(r->image_count, sizeof(VkImageView));
     vkGetSwapchainImagesKHR(r->device, r->swapchain, &r->image_count, r->swapchain_images);
-
-    for (uint32_t i = 0; i < r->image_count; i++) {
+    for (i = 0; i < r->image_count; i++)
         create_image_view(r, r->swapchain_images[i], r->swapchain_format, &r->swapchain_views[i]);
+    return VK_SUCCESS;
+}
+
+static void hint_reader_pq(FSVulkanRenderer *r)
+{
+    int rc;
+    char line[160];
+    if (!r->mc_reader || !r->hdr_swapchain_active)
+        return;
+    rc = SDL_AndroidImageReader_setDataSpace(r->mc_reader, FS_ADATASPACE_BT2020_ITU_PQ);
+    if (rc != 0)
+        rc = SDL_AndroidImageReader_setDataSpace(r->mc_reader, FS_ADATASPACE_BT2020_PQ);
+    snprintf(line, sizeof(line), "hdr-output reader dataspace=BT2020_PQ rc=%d", rc);
+    fs_vulkan_note(line);
+}
+
+static const char *hint_window_pq(FSVulkanRenderer *r)
+{
+    int rc = SDL_AndroidWindow_setDataSpace(r->window, FS_ADATASPACE_BT2020_PQ);
+    if (rc == -2)
+        return "unavailable";
+    if (rc != 0)
+        return "failed";
+    return "BT2020_PQ";
+}
+
+static VkResult create_surface_swapchain(FSVulkanRenderer *r)
+{
+    VkAndroidSurfaceCreateInfoKHR sci = {
+        .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+        .window = r->window,
+    };
+    VkSurfaceCapabilitiesKHR caps;
+    VkSurfaceFormatKHR *formats = NULL;
+    uint32_t fmt_count = 0;
+    VkSurfaceFormatKHR chosen;
+    const char *hint = "none";
+    const char *reason = "not-requested";
+    int was_hdr = r->hdr_swapchain_active;
+    int try_hdr;
+
+    r->hdr_swapchain_active = 0;
+    if (vkCreateAndroidSurfaceKHR(r->instance, &sci, NULL, &r->surface) != VK_SUCCESS)
+        return VK_ERROR_INITIALIZATION_FAILED;
+
+    try_hdr = r->hdr_output_requested && !r->hdr_output_gave_up;
+    if (r->hdr_output_requested && r->hdr_output_gave_up && r->hdr_fallback_reason[0])
+        reason = r->hdr_fallback_reason;
+    if (try_hdr && !r->has_swapchain_colorspace) {
+        reason = "no-colorspace-extension";
+        snprintf(r->hdr_fallback_reason, sizeof(r->hdr_fallback_reason), "%s", reason);
+        r->hdr_output_gave_up = 1;
+        try_hdr = 0;
     }
+    if (try_hdr)
+        hint = hint_window_pq(r);
+
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(r->physical_device, r->surface, &caps);
+    formats = query_surface_formats(r, &fmt_count);
+    if (!formats || fmt_count == 0) {
+        free(formats);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    if (try_hdr) {
+        FsVkSurfaceFormat *list = calloc(fmt_count, sizeof(*list));
+        FsVkSurfaceFormat picked;
+        uint32_t i;
+        int found = 0;
+        if (list) {
+            for (i = 0; i < fmt_count; i++) {
+                list[i].format = (int) formats[i].format;
+                list[i].color_space = (int) formats[i].colorSpace;
+            }
+            found = fs_vulkan_pick_hdr10(list, (int) fmt_count, &picked);
+            free(list);
+        }
+        if (found) {
+            chosen.format = (VkFormat) picked.format;
+            chosen.colorSpace = (VkColorSpaceKHR) picked.color_space;
+            if (finish_swapchain(r, &chosen, &caps) == VK_SUCCESS) {
+                r->hdr_swapchain_active = 1;
+                if (was_hdr != 1) {
+                    r->hdr_frame_logged = 0;
+                    r->hdr_sw_logged = 0;
+                }
+                free(formats);
+                log_swapchain_choice(r, "hdr10", "chosen", hint);
+                hint_reader_pq(r);
+                return VK_SUCCESS;
+            }
+            reason = "create-failed";
+        } else {
+            reason = "no-hdr10-colorspace";
+        }
+        snprintf(r->hdr_fallback_reason, sizeof(r->hdr_fallback_reason), "%s", reason);
+        r->hdr_output_gave_up = 1;
+        /* Drop the PQ hint before the 8-bit swapchain. The WSI sets SRGB
+         * from the UNORM format, so a failed HDR create does not stay in PQ. */
+        SDL_AndroidWindow_setDataSpace(r->window, FS_ADATASPACE_UNKNOWN);
+        hint = "reset";
+    }
+
+    pick_sdr_format(formats, fmt_count, &chosen);
+    free(formats);
+    if (finish_swapchain(r, &chosen, &caps) != VK_SUCCESS)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    if (was_hdr) {
+        r->hdr_frame_logged = 0;
+        r->hdr_sw_logged = 0;
+    }
+    log_swapchain_choice(r, "sdr", reason, hint);
     return VK_SUCCESS;
 }
 
@@ -1449,14 +1647,21 @@ int fs_vulkan_renderer_set_surface(FSVulkanRenderer *r, ANativeWindow *window)
     if (!r)
         return -1;
 
-    if (r->window == window && r->surface_ready)
-        return 0;
-
-    r->window = window;
     if (!window) {
+        /* The vout sets this before ANativeWindow_release. Set it again so a
+         * null window from any caller still treats the following SURFACE_LOST
+         * as leaving playback, not as a broken Vulkan device. */
+        __atomic_store_n(&r->surface_teardown, 1, __ATOMIC_RELEASE);
+        r->window = NULL;
         r->surface_ready = 0;
         return 0;
     }
+
+    if (r->window == window && r->surface_ready)
+        return 0;
+
+    __atomic_store_n(&r->surface_teardown, 0, __ATOMIC_RELEASE);
+    r->window = window;
 
     if (create_surface_swapchain(r) != VK_SUCCESS)
         return -1;
@@ -2413,10 +2618,38 @@ void fs_vulkan_renderer_set_color_adjust(FSVulkanRenderer *r,
     r->color_adjust_on  = (brightness != 1.0f || saturation != 1.0f || contrast != 1.0f);
 }
 
+/* 1 asks the next swapchain for HDR10 ST2084. A failed create stays on 8-bit.
+ * A later 1, after an 8-bit swapchain already exists, marks it dirty so the
+ * next frame rebuilds HDR10. The same value again does not rebuild. */
+void fs_vulkan_renderer_set_hdr_output(FSVulkanRenderer *r, int enable)
+{
+    int want;
+    int changed;
+    int rebuild = 0;
+    char line[160];
+    if (!r)
+        return;
+    want = enable ? 1 : 0;
+    changed = r->hdr_output_requested != want;
+    if (changed) {
+        r->hdr_output_requested = want;
+        r->hdr_output_gave_up = 0;
+        r->hdr_fallback_reason[0] = '\0';
+        if (r->surface_ready) {
+            r->swapchain_dirty = 1;
+            rebuild = 1;
+        }
+    }
+    snprintf(line, sizeof(line),
+             "hdr-output vulkan push requested=%d changed=%d surface=%d rebuild=%d",
+             want, changed ? 1 : 0, r->surface_ready ? 1 : 0, rebuild);
+    fs_vulkan_note(line);
+}
+
 /*
  * 是否允许 HDR 直显，对齐 iOS 的 allowHDRDirectDisplay（默认 YES）。
- * 只有「内容 HDR && 允许直显 && 屏能直出」时才不做色调映射；当前 8bit UNORM 交换链
- * 永远走色调映射（相当于 iOS 上屏不支持 EDR 的情形）。
+ * display_hdr_support 保持 0，所以这条仍不会选 hdr_direct。
+ * HDR10 交换链是独立路径，不靠这个开关。
  */
 void fs_vulkan_renderer_set_allow_hdr_display(FSVulkanRenderer *r, int allow)
 {
@@ -2487,6 +2720,62 @@ int fs_vulkan_renderer_take_snapshot(FSVulkanRenderer *r, int type,
     return 0;
 }
 
+static void mark_output_failed(FSVulkanRenderer *r, const char *where, int result)
+{
+    char line[192];
+    int exiting;
+    int poison;
+    if (!r)
+        return;
+    if (r->output_failed) {
+        /* A surface lost remembered first must not hide a later device loss. */
+        if (verge_vulkan_result_is_surface_lost(r->output_fail_result) &&
+            verge_vulkan_result_is_fatal(result) &&
+            !verge_vulkan_result_is_surface_lost(result)) {
+            verge_vulkan_fallback_mark();
+            r->output_fail_result = result;
+            snprintf(line, sizeof(line),
+                     "video-output vulkan %s failed result=%d process-fallback=1",
+                     where ? where : "present", result);
+            fs_passthrough_log_line(line);
+        }
+        return;
+    }
+    if (verge_vulkan_result_is_surface_lost(result)) {
+        exiting = __atomic_load_n(&r->surface_teardown, __ATOMIC_ACQUIRE);
+        poison = verge_vulkan_fallback_note_surface_lost();
+        /*
+         * Exit already started, or this loss was refused because the window
+         * is being released. Do not remember it for the next play.
+         */
+        if (exiting || !poison) {
+            if (!verge_vulkan_fallback_failed()) {
+                snprintf(line, sizeof(line),
+                         "video-output vulkan surface-lost ignored process-fallback=0 reason=exit result=%d",
+                         result);
+                fs_passthrough_log_line(line);
+            }
+            return;
+        }
+        r->output_failed = 1;
+        r->output_fail_result = result;
+        snprintf(line, sizeof(line),
+                 "video-output vulkan %s failed result=%d process-fallback=1",
+                 where ? where : "present", result);
+        fs_passthrough_log_line(line);
+        return;
+    }
+    if (!verge_vulkan_result_is_fatal(result))
+        return;
+    verge_vulkan_fallback_mark();
+    r->output_failed = 1;
+    r->output_fail_result = result;
+    snprintf(line, sizeof(line),
+             "video-output vulkan %s failed result=%d process-fallback=1",
+             where ? where : "present", result);
+    fs_passthrough_log_line(line);
+}
+
 static int draw_and_present(FSVulkanRenderer *r, VkPipeline pipeline,
                             VkPipelineLayout layout, VkDescriptorSet desc_set,
                             VkImage pre_image)
@@ -2509,6 +2798,8 @@ static int draw_and_present(FSVulkanRenderer *r, VkPipeline pipeline,
          */
         r->swapchain_dirty = 1;
     } else if (res != VK_SUCCESS) {
+        if (verge_vulkan_result_is_fatal((int)res))
+            mark_output_failed(r, "acquire", (int)res);
         return -1;
     }
 
@@ -2654,15 +2945,26 @@ static int draw_and_present(FSVulkanRenderer *r, VkPipeline pipeline,
         .pImageIndices = &image_index,
     };
     VkResult preset = vkQueuePresentKHR(r->present_queue, &pi);
+    int present_failed = 0;
     if (preset == VK_ERROR_OUT_OF_DATE_KHR || preset == VK_SUBOPTIMAL_KHR) {
         /* 显示引擎要求重建交换链：下一帧安全点重建 */
         r->swapchain_dirty = 1;
+    } else if (verge_vulkan_result_is_fatal((int)preset)) {
+        mark_output_failed(r, "present", (int)preset);
+        if (r->output_failed && r->hdr_swapchain_active &&
+            !verge_vulkan_result_is_surface_lost((int) preset)) {
+            char line[128];
+            snprintf(line, sizeof(line),
+                     "hdr-output vulkan result=hdr10 reason=present-failed vk=%d", (int) preset);
+            fs_vulkan_note(line);
+        }
+        present_failed = 1;
     }
 
     if (r->snap_recorded)
         finish_snapshot_readback(r);
 
-    return 0;
+    return present_failed ? -1 : 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2705,7 +3007,8 @@ static void destroy_mc_resources(FSVulkanRenderer *r)
  * 变化时必须整体重建（实际上一路视频只会发生一次）。
  */
 static VkResult create_mc_pipeline(FSVulkanRenderer *r,
-                                   const VkAndroidHardwareBufferFormatPropertiesANDROID *fmt)
+                                   const VkAndroidHardwareBufferFormatPropertiesANDROID *fmt,
+                                   int ycbcr_model)
 {
     destroy_mc_resources(r);
 
@@ -2717,7 +3020,7 @@ static VkResult create_mc_pipeline(FSVulkanRenderer *r,
         .sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_CREATE_INFO,
         .pNext = &ext_fmt,
         .format = VK_FORMAT_UNDEFINED,
-        .ycbcrModel = fmt->suggestedYcbcrModel,
+        .ycbcrModel = (VkSamplerYcbcrModelConversion) ycbcr_model,
         .ycbcrRange = fmt->suggestedYcbcrRange,
         .xChromaOffset = fmt->suggestedXChromaOffset,
         .yChromaOffset = fmt->suggestedYChromaOffset,
@@ -2806,9 +3109,10 @@ static VkResult create_mc_pipeline(FSVulkanRenderer *r,
         return VK_ERROR_INITIALIZATION_FAILED;
 
     r->mc_external_format = fmt->externalFormat;
-    ALOGI("FSVulkanRenderer: mc pipeline ready externalFormat=0x%llx model=%d range=%d\n",
-          (unsigned long long) fmt->externalFormat, (int) fmt->suggestedYcbcrModel,
-          (int) fmt->suggestedYcbcrRange);
+    r->mc_ycbcr_model = ycbcr_model;
+    ALOGI("FSVulkanRenderer: mc pipeline ready externalFormat=0x%llx model=%d suggested=%d range=%d\n",
+          (unsigned long long) fmt->externalFormat, ycbcr_model,
+          (int) fmt->suggestedYcbcrModel, (int) fmt->suggestedYcbcrRange);
     return VK_SUCCESS;
 }
 
@@ -3043,15 +3347,60 @@ static int fs_vulkan_renderer_sync_surface(FSVulkanRenderer *r)
         return 0;
     if (rebuild_swapchain(r) == 0) {
         r->swapchain_dirty = 0;
+        r->rebuild_failures = 0;
         return 0;
     }
     ALOGW("FSVulkanRenderer: swapchain rebuild failed, retry next frame\n");
+    if (++r->rebuild_failures >= VERGE_VULKAN_REBUILD_LIMIT)
+        mark_output_failed(r, "swapchain-rebuild", -3);
     return -1;
+}
+
+static int mc_frame_is_hdr(const AVFrame *frame)
+{
+    if (!frame)
+        return 0;
+    if (frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67)
+        return 1;
+    if (frame->color_primaries == AVCOL_PRI_BT2020)
+        return 1;
+    if (frame->colorspace == AVCOL_SPC_BT2020_NCL || frame->colorspace == AVCOL_SPC_BT2020_CL)
+        return 1;
+    return 0;
+}
+
+static void log_mc_hdr_frame(FSVulkanRenderer *r, const AVFrame *frame, int model, int suggested)
+{
+    char line[420];
+    const char *trc;
+    const char *space;
+    const char *prim;
+    int recognized;
+
+    if (!frame || r->hdr_frame_logged)
+        return;
+    recognized = mc_frame_is_hdr(frame) || (r->hdr_swapchain_active && r->hdr_output_requested);
+    if (!recognized && !r->hdr_output_requested)
+        return;
+    trc = av_color_transfer_name(frame->color_trc);
+    space = av_color_space_name(frame->colorspace);
+    prim = av_color_primaries_name(frame->color_primaries);
+    snprintf(line, sizeof(line),
+             "hdr-output frame hw recognized=%d swapchain=%s convert=0 "
+             "trc=%s(%d) space=%s(%d) primaries=%s(%d) model=%d suggested=%d",
+             recognized ? 1 : 0,
+             r->hdr_swapchain_active ? "hdr10" : "sdr",
+             trc ? trc : "unknown", (int) frame->color_trc,
+             space ? space : "unknown", (int) frame->colorspace,
+             prim ? prim : "unknown", (int) frame->color_primaries,
+             model, suggested);
+    fs_vulkan_note(line);
+    r->hdr_frame_logged = 1;
 }
 
 /*
  * 硬解帧显示：MediaCodec -> AImageReader(gralloc) -> VkImage 外部显存 -> 上屏。
- * 全程不做 CPU 拷贝。
+ * 全程不做 CPU 拷贝。HDR10 交换链上 PQ 原样输出，不走 hdr_direct / hdr2sdr。
  */
 static int display_mc_frame(FSVulkanRenderer *r, const AVFrame *frame)
 {
@@ -3095,12 +3444,39 @@ static int display_mc_frame(FSVulkanRenderer *r, const AVFrame *frame)
         return -1;
     }
 
-    if (!r->mc_pipeline || r->mc_external_format != fmt_props.externalFormat) {
-        if (create_mc_pipeline(r, &fmt_props) != VK_SUCCESS) {
-            SDL_AndroidImageReader_releaseImage(r->mc_reader);
-            return -1;
+    int suggested = (int) fmt_props.suggestedYcbcrModel;
+    int model = suggested;
+    int frame_hdr = mc_frame_is_hdr(frame) || (r->hdr_swapchain_active && r->hdr_output_requested);
+    if (r->hdr_swapchain_active && frame_hdr)
+        model = FS_VK_YCBCR_MODEL_2020;
+    if (!r->mc_pipeline || r->mc_external_format != fmt_props.externalFormat || r->mc_ycbcr_model != model) {
+        if (create_mc_pipeline(r, &fmt_props, model) != VK_SUCCESS) {
+            if (model != suggested &&
+                create_mc_pipeline(r, &fmt_props, suggested) == VK_SUCCESS) {
+                char line[160];
+                model = suggested;
+                snprintf(line, sizeof(line),
+                         "hdr-output vulkan ycbcr fallback reason=model-2020-failed used=%d",
+                         suggested);
+                fs_vulkan_note(line);
+            } else {
+                SDL_AndroidImageReader_releaseImage(r->mc_reader);
+                return -1;
+            }
         }
     }
+    /*
+     * HDR10 swapchain already labels the pixels as PQ. The shader's hdr_direct
+     * path applies the EOTF and converts to BT.709, which is not this output.
+     * hdr_content stays 0 so external.frag samples and writes the PQ RGB.
+     * The 8-bit path also leaves hdr_content alone: turning it on would
+     * tonemap and change the picture that path already shows.
+     */
+    if (r->hdr_swapchain_active) {
+        r->hdr_content = 0;
+        r->hdr_display = 0;
+    }
+    log_mc_hdr_frame(r, frame, model, suggested);
 
     if (import_hardware_buffer(r, (AHardwareBuffer *) ahb, &props, w, h) != 0) {
         SDL_AndroidImageReader_releaseImage(r->mc_reader);
@@ -3226,6 +3602,67 @@ void fs_vulkan_renderer_set_rotate_degrees(FSVulkanRenderer *r, float x, float y
     r->z_rotate_degrees = z;   /* 下一帧 compute_video_transform 生效 */
 }
 
+void fs_vulkan_renderer_get_rotate_degrees(FSVulkanRenderer *r, float *x, float *y, float *z)
+{
+    if (x) *x = r ? r->x_rotate_degrees : 0.0f;
+    if (y) *y = r ? r->y_rotate_degrees : 0.0f;
+    if (z) *z = r ? r->z_rotate_degrees : 0.0f;
+}
+
+void fs_vulkan_renderer_get_color_adjust(FSVulkanRenderer *r, float *brightness,
+                                         float *saturation, float *contrast)
+{
+    if (brightness) *brightness = r ? r->color_brightness : 1.0f;
+    if (saturation) *saturation = r ? r->color_saturation : 1.0f;
+    if (contrast) *contrast = r ? r->color_contrast : 1.0f;
+}
+
+void fs_vulkan_renderer_get_background_color(FSVulkanRenderer *r, int *red, int *green, int *blue)
+{
+    float channels[3] = {0, 0, 0};
+    int *out[3] = {red, green, blue};
+    int i;
+    if (r) {
+        channels[0] = r->bg_color[0];
+        channels[1] = r->bg_color[1];
+        channels[2] = r->bg_color[2];
+    }
+    for (i = 0; i < 3; i++) {
+        int value = (int)(channels[i] * 255.0f + 0.5f);
+        if (value < 0) value = 0;
+        if (value > 255) value = 255;
+        if (out[i]) *out[i] = value;
+    }
+}
+
+void fs_vulkan_renderer_get_background_blur(FSVulkanRenderer *r, int *iterations, float *sigma)
+{
+    if (iterations) *iterations = r ? r->bg_iterations : 3;
+    if (sigma) *sigma = r ? r->bg_sigma : 30.0f;
+}
+
+int fs_vulkan_renderer_get_allow_hdr_display(FSVulkanRenderer *r)
+{
+    return r ? r->allow_hdr_display : 1;
+}
+
+int fs_vulkan_renderer_output_failed(FSVulkanRenderer *r)
+{
+    return r && r->output_failed ? 1 : 0;
+}
+
+int fs_vulkan_renderer_output_fail_result(FSVulkanRenderer *r)
+{
+    return r ? r->output_fail_result : 0;
+}
+
+void fs_vulkan_renderer_begin_surface_teardown(FSVulkanRenderer *r)
+{
+    if (!r)
+        return;
+    __atomic_store_n(&r->surface_teardown, 1, __ATOMIC_RELEASE);
+}
+
 void fs_vulkan_renderer_set_scaling_mode(FSVulkanRenderer *r, int mode)
 {
     if (!r)
@@ -3263,10 +3700,20 @@ int fs_vulkan_renderer_display(FSVulkanRenderer *r, const AVFrame *frame,
     /*
      * HDR 判定对齐 iOS FSMetalPipelineMeta：YCbCr 矩阵是 BT.2020 就算 HDR，
      * 传输函数取 PQ / HLG / 线性，色域范围取帧的 color_range。
-     * 屏能直出（display_hdr_support）且允许时才不做色调映射。
+     * display_hdr_support 保持 0，所以这里不会走 hdr_direct。
+     * HDR10 交换链上也不走 hdr2sdr：PQ 数值直接进 ST2084 交换链。
      */
-    r->hdr_content = (frame->colorspace == AVCOL_SPC_BT2020_NCL ||
-                      frame->colorspace == AVCOL_SPC_BT2020_CL) ? 1 : 0;
+    if (r->hdr_swapchain_active) {
+        r->hdr_content = 0;
+        r->hdr_display = 0;
+        if (!r->hdr_sw_logged) {
+            fs_vulkan_note("hdr-output frame sw convert=0 reason=hdr10-swapchain");
+            r->hdr_sw_logged = 1;
+        }
+    } else {
+        r->hdr_content = (frame->colorspace == AVCOL_SPC_BT2020_NCL ||
+                          frame->colorspace == AVCOL_SPC_BT2020_CL) ? 1 : 0;
+    }
     r->hdr_full_range = (frame->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
     if (frame->color_trc == AVCOL_TRC_SMPTE2084) {
         r->hdr_transfer = 1;                 /* PQ */

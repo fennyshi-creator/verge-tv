@@ -13,7 +13,7 @@ Stock FSPlayer writes PCM. The patch in this tree copies AC-3 / E-AC-3 access un
 - `ijkmedia/ijksdl/android/android_audiotrack.c` — `ENCODING_AC3` (5), `ENCODING_E_AC3` (6), `ENCODING_E_AC3_JOC` (18)
 - `android/fsplayer/src/main/java/com/debugly/fsplayer/audio/FsEncodedAudioTrack.java` — `AudioTrack.Builder` with usage media and content type movie
 
-TrueHD is not passed through. If the encoded track cannot be opened, playback falls back to 16-bit PCM and `FFP_PROP_INT64_AUDIO_PASSTHROUGH_FALLBACK` is set. Playback speed other than 1.0 opens the PCM path, because encoded `AudioTrack` does not time-stretch. Returning to 1.0 reopens the stream with passthrough.
+TrueHD is not passed through. E-AC-3 opens as `ENCODING_IEC61937` only. If that track cannot be created, playback decodes to 16-bit PCM at the source channel count and retries stereo only when the multichannel open fails. It does not write IEC bursts into a PCM carrier. The verified Realtek profile still stops instead of decoding. AC-3 stays `ENCODING_AC3`, and a failed AC-3 open still decodes to stereo. `FFP_PROP_INT64_AUDIO_PASSTHROUGH_FALLBACK` is set on the decode path. Playback speed other than 1.0 opens the PCM path, because encoded `AudioTrack` does not time-stretch. Returning to 1.0 reopens the stream with passthrough.
 
 Options: `audio-passthrough` (default 1), `mediacodec-audio-passthrough` (same flag), `audio-passthrough-joc`.
 

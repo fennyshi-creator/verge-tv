@@ -196,10 +196,13 @@ static void fs_passthrough_call(JNIEnv *env, jmethodID method, const char *line)
         (*env)->ExceptionClear(env);
 }
 
+/* Public playback does not write a client log. JNI and the file stay off this path. */
+static const int fs_playback_log_enabled = 0;
+
 void fs_passthrough_log_line(const char *line)
 {
     JNIEnv *env = NULL;
-    if (!line)
+    if (!fs_playback_log_enabled || !line)
         return;
     if (JNI_OK != SDL_JNI_SetupThreadEnv(&env))
         return;
@@ -209,7 +212,7 @@ void fs_passthrough_log_line(const char *line)
 void fs_passthrough_log_line_buffered(const char *line)
 {
     JNIEnv *env = NULL;
-    if (!line)
+    if (!fs_playback_log_enabled || !line)
         return;
     if (JNI_OK != SDL_JNI_SetupThreadEnv(&env))
         return;
@@ -222,6 +225,8 @@ void fs_passthrough_log_line_buffered(const char *line)
 void fs_passthrough_log_sync(void)
 {
     JNIEnv *env = NULL;
+    if (!fs_playback_log_enabled)
+        return;
     if (JNI_OK != SDL_JNI_SetupThreadEnv(&env))
         return;
     if (!env || !g_passthrough_log_class || !g_passthrough_log_sync)
@@ -234,7 +239,7 @@ void fs_passthrough_log_sync(void)
 void SDL_Android_AudioTrack_log(JNIEnv *env, const char *line)
 {
     jstring text;
-    if (!env || !line || !g_passthrough_log_class || !g_passthrough_log_note)
+    if (!fs_playback_log_enabled || !env || !line || !g_passthrough_log_class || !g_passthrough_log_note)
         return;
     text = (*env)->NewStringUTF(env, line);
     if ((*env)->ExceptionCheck(env) || !text) {

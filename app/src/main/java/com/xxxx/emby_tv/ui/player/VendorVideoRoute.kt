@@ -6,7 +6,8 @@ import android.os.Build
  * Devices that must not create a Vulkan video output.
  * The same strings are implemented in native `verge_vendor_wants_gles`.
  * Realtek tv794a reports manufacturer Realtek, hardware thor, and board mjolnir.
- * Other devices stay on Vulkan and hardware decode.
+ * Other devices, including Sony BRAVIA and Xiaomi TV, are not this list.
+ * They open OpenGL without the vendor HDR-window rules.
  */
 object VendorVideoRoute {
     fun wantsGles(

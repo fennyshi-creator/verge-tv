@@ -29,8 +29,9 @@
 #define FS_ENCODING_E_AC3_JOC  18
 /*
  * Not an Android encoding. Legacy carrier: PCM 16-bit stereo at 4× the
- * bitstream rate, with the same IEC 61937 bursts. Tried only after
- * ENCODING_IEC61937 is rejected. It is still passthrough, not a decode.
+ * bitstream rate, with the same IEC 61937 bursts. It is not an open
+ * candidate. A HAL that rejected ENCODING_IEC61937 plays those bursts as
+ * ordinary PCM, which is noise on the AVR. Decode instead.
  */
 #define FS_ENCODING_IEC61937_PCM 1002
 
@@ -139,14 +140,33 @@ int fs_eac3_extradata_has_dependent(const uint8_t *data, int size);
  * endpoint_open_ok: 1 opened, 0 open failed, -1 not attempted yet
  */
 /*
- * Encodings to try. E-AC-3 / Atmos opens as ENCODING_IEC61937, then the
- * 4× PCM carrier when allow_pcm_carrier is set. The verified Realtek
- * profile passes 0 so a failed IEC open cannot write bursts into PCM.
+ * Encodings to try. E-AC-3 / Atmos opens as ENCODING_IEC61937 only.
+ * [allow_pcm_carrier] is ignored: the 4× PCM carrier is never queued.
+ * A successful IEC open is unchanged, including E-AC-3 JOC / Atmos.
  * [joc] does not change the order. AC-3 stays ENCODING_AC3.
  * Returns how many were written.
  */
 int fs_passthrough_open_order(int encoding, int joc, int allow_pcm_carrier,
                               int *out, int cap);
+
+/*
+ * What to do after every encoded open failed.
+ * stop: verified Realtek E-AC-3. Do not decode and do not write bursts
+ * into PCM; the caller stops playback.
+ * pcm_channels: first decode open. E-AC-3 elsewhere keeps source_channels.
+ * stereo_on_failure: that multichannel open failed, so retry stereo.
+ * AC-3 has no packed carrier. A failed ENCODING_AC3 open still decodes
+ * to stereo, which is the path that already works.
+ * source_channels below 1 is treated as stereo.
+ */
+typedef struct FsEncodedOpenFailure {
+    int stop;
+    int pcm_channels;
+    int stereo_on_failure;
+} FsEncodedOpenFailure;
+
+FsEncodedOpenFailure fs_encoded_open_failure(int codec_id, int source_channels,
+                                            int verified_iec);
 
 FsPassthroughDecision fs_passthrough_decide(
     int enabled,

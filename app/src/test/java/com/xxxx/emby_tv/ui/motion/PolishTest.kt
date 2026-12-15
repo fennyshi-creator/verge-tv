@@ -138,7 +138,7 @@ class PolishTest {
         assertTrue(!EmbyPresentation.showVersionButton(0))
         assertTrue(!EmbyPresentation.showVersionButton(1))
         assertTrue(EmbyPresentation.showVersionButton(2))
-        assertTrue(!EmbyPresentation.versionShowsLabel(false))
+        assertTrue(EmbyPresentation.versionShowsLabel(false))
         assertTrue(EmbyPresentation.versionShowsLabel(true))
     }
 
@@ -164,13 +164,13 @@ class PolishTest {
     @Test
     fun versionControlIsIconThenLabelThenMenu() {
         assertEquals(VersionControl.Hidden, EmbyPresentation.versionControl(1, focused = true, menuOpen = false))
-        assertEquals(VersionControl.Icon, EmbyPresentation.versionControl(2, focused = false, menuOpen = false))
+        assertEquals(VersionControl.Label, EmbyPresentation.versionControl(2, focused = false, menuOpen = false))
         assertEquals(VersionControl.Label, EmbyPresentation.versionControl(2, focused = true, menuOpen = false))
         assertEquals(VersionControl.Menu, EmbyPresentation.versionControl(2, focused = true, menuOpen = true))
         assertTrue(EmbyPresentation.versionUsesPlayerIcon())
         assertTrue(EmbyPresentation.versionMenuHint(focused = true))
         assertTrue(!EmbyPresentation.versionMenuHint(focused = false))
-        assertTrue(!EmbyPresentation.versionShowsLabel(false))
+        assertTrue(EmbyPresentation.versionShowsLabel(false))
         val source = com.xxxx.emby_tv.data.model.MediaSourceInfoDto(
             name = "4K",
             bitrate = 192,

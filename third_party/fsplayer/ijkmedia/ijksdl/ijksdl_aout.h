@@ -58,11 +58,17 @@ struct SDL_Aout {
     void   (*func_set_automatically_setup_audio_session)(SDL_Aout *aout, bool automaticallySetupAudioSession);
     // Android only
     int    (*func_get_audio_session_id)(SDL_Aout *aout);
+    void   (*func_note_pause_origin)(SDL_Aout *aout, int origin);
+    void   (*func_wake)(SDL_Aout *aout);
 };
 
 int SDL_AoutOpenAudio(SDL_Aout *aout, const SDL_AudioSpec *desired, SDL_AudioSpec *obtained);
 void SDL_AoutPauseAudio(SDL_Aout *aout, int pause_on);
 void SDL_AoutSetDevicePause(SDL_Aout *aout, int pause_on);
+/* 1 user, 2 seek, 3 buffering. Optional; Apple leaves it unset. */
+void SDL_AoutNotePauseOrigin(SDL_Aout *aout, int origin);
+/* Signal the audio thread without changing pause. Optional. */
+void SDL_AoutWake(SDL_Aout *aout);
 void SDL_AoutFlushAudio(SDL_Aout *aout);
 /* Drop the callback buffer already filled for this seek. Does not flush
  * a passthrough AudioTrack. */

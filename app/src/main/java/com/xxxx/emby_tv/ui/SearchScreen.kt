@@ -23,10 +23,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -82,6 +86,16 @@ fun SearchScreen(
     val repository = remember { EmbyRepository.getInstance(context) }
     // State
     var showSearchDialog by remember { mutableStateOf(false) }
+    val entryGate = remember { SearchEntryGate() }
+    var acceptSearchSelect by remember { mutableStateOf(false) }
+    val entryScope = rememberCoroutineScope()
+    fun armSearchSelect() {
+        entryScope.launch {
+            delay(SearchEntryGate.ARM_DELAY_MS)
+            entryGate.arm()
+            acceptSearchSelect = entryGate.acceptsSelect
+        }
+    }
     val searchResults = searchViewModel.searchResults
     val isSearching = searchViewModel.isSearching
     // val isLoadingMore = searchViewModel.isLoadingMore // Removed in ViewModel
@@ -157,10 +171,15 @@ fun SearchScreen(
         requester = returnFocus,
         scrollTo = { gridState.scrollToItem(it) },
     )
-    LaunchedEffect(searchResults != null, showSearchDialog) {
+    LaunchedEffect(Unit) {
+        delay(SearchEntryGate.OPEN_WINDOW_MS)
+        if (!entryGate.sawOpeningDown()) armSearchSelect()
+    }
+    LaunchedEffect(searchResults != null, showSearchDialog, acceptSearchSelect) {
+        if (!acceptSearchSelect) return@LaunchedEffect
         if (returnId != null || showSearchDialog) return@LaunchedEffect
         delay(100)
-        if (showSearchDialog) return@LaunchedEffect
+        if (showSearchDialog || !acceptSearchSelect) return@LaunchedEffect
         if (!SearchKeyboard.visible(searchFieldFocused = false)) keyboard?.hide()
         try {
             searchInputFocusRequester.requestFocus()
@@ -188,6 +207,15 @@ fun SearchScreen(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 32.dp, vertical = 24.dp)
+            .onPreviewKeyEvent { event ->
+                val confirm = event.key == Key.DirectionCenter ||
+                    event.key == Key.Enter ||
+                    event.key == Key.NumPadEnter
+                val keyUp = event.type == KeyEventType.KeyUp
+                val consume = entryGate.onKey(confirm, keyUp)
+                if (consume && keyUp && !acceptSearchSelect) armSearchSelect()
+                consume
+            }
     ) {
         // Left Sidebar: Account List
         if (true) {
@@ -262,11 +290,12 @@ fun SearchScreen(
             ) {
                 // Search Input Button
                 Surface(
-                    onClick = { showSearchDialog = true },
+                    onClick = { if (acceptSearchSelect) showSearchDialog = true },
                     modifier = Modifier
                         .width(300.dp)
                         .height(56.dp)
                         .focusRequester(searchInputFocusRequester)
+                        .focusProperties { canFocus = acceptSearchSelect }
                         .onFocusChanged {
                             if (it.isFocused) {
                                 // Reset filter when going back to search box
