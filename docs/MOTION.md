@@ -17,7 +17,7 @@ One curve, `cubic-bezier(0.2, 0, 0, 1)`, on `Motion.ease`.
 | `Motion.fade()` | 240 ms | Screens, tabs, dialogs, the player bar |
 | `Motion.imageMs` | 180 ms | Poster and backdrop fade-in |
 
-No scale and no zoom. Focus on a poster is a white stroke with a slow breathing pulse. Pills and action buttons use a solid white fill.
+No scale and no zoom. Focus on a poster is a white stroke with a slow breathing pulse. The home menu and the movie/series action row share one white slider on `Motion.focus()`. Detail actions keep separate button shapes, and that slider disappears when focus leaves the row.
 
 ## What to call
 

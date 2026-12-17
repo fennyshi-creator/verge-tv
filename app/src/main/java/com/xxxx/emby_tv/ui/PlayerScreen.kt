@@ -1,7 +1,9 @@
 package com.xxxx.emby_tv.ui
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import android.media.AudioManager
 import android.os.Handler
@@ -127,7 +129,9 @@ import com.xxxx.emby_tv.ui.components.getVideoTrack
 
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.WindowManager
 import com.xxxx.emby_tv.ui.player.DolbyPassthrough
+import com.xxxx.emby_tv.ui.player.PlaybackWake
 import com.xxxx.emby_tv.ui.player.EmbyPlayback
 import com.xxxx.emby_tv.ui.player.EmbySubtitles
 import com.xxxx.emby_tv.ui.player.FsPlayback
@@ -161,6 +165,41 @@ private const val SUBTITLE_TOP_RESERVED_FRACTION = 0.12f
 private var audioSafeModeChannels = -1
 private const val AUDIO_RECOVERY_TAG = "AudioRecovery"
 private const val SPEED_TUNNEL_TAG = "SpeedTunnel"
+
+private class VideoSurfaceKeepScreen {
+    private var surface: SurfaceView? = null
+    private var previous = false
+
+    fun attach(next: SurfaceView) {
+        if (surface !== next) {
+            surface?.keepScreenOn = previous
+            previous = next.keepScreenOn
+            surface = next
+        }
+        next.keepScreenOn = true
+    }
+
+    fun detach() {
+        val current = surface ?: return
+        current.keepScreenOn = previous
+        surface = null
+    }
+}
+
+private fun Context.hostActivity(): Activity? {
+    var current: Context = this
+    while (true) {
+        when (current) {
+            is Activity -> return current
+            is ContextWrapper -> {
+                val base = current.baseContext ?: return null
+                if (base === current) return null
+                current = base
+            }
+            else -> return null
+        }
+    }
+}
 
 /**
  * 手写声道混合矩阵。不使用 ChannelMixingMatrix.create()：
@@ -959,12 +998,28 @@ fun PlayerScreen(
     var leftKeyDownTime by remember { mutableStateOf(0L) }
     var rightKeyDownTime by remember { mutableStateOf(0L) }
 
-    // 即使暂停播放也不会熄屏
+    // 即使暂停播放也不会熄屏。窗口 FLAG_KEEP_SCREEN_ON 和视频 SurfaceView 一起保持常亮，离开页面时恢复。
+    val videoSurfaceKeep = remember { VideoSurfaceKeepScreen() }
+    DisposableEffect(videoSurfaceKeep) {
+        onDispose { videoSurfaceKeep.detach() }
+    }
     DisposableEffect(view) {
         val previous = view.keepScreenOn
         view.keepScreenOn = true
+        val activityWindow = view.context.hostActivity()?.window
+        val keepBit = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        val hadKeepScreen = activityWindow?.let { PlaybackWake.hadFlag(it.attributes.flags, keepBit) } ?: false
+        if (activityWindow != null) {
+            activityWindow.setFlags(PlaybackWake.flagsOnEnter(activityWindow.attributes.flags, keepBit), keepBit)
+        }
         onDispose {
             view.keepScreenOn = previous
+            if (activityWindow != null) {
+                activityWindow.setFlags(
+                    PlaybackWake.flagsOnLeave(activityWindow.attributes.flags, keepBit, hadKeepScreen),
+                    keepBit,
+                )
+            }
         }
     }
 
@@ -2151,6 +2206,7 @@ fun PlayerScreen(
                 factory = { ctx ->
                     android.widget.FrameLayout(ctx).apply {
                         val surface = SurfaceView(ctx)
+                        videoSurfaceKeep.attach(surface)
                         addView(
                             surface,
                             android.widget.FrameLayout.LayoutParams(
@@ -2179,8 +2235,10 @@ fun PlayerScreen(
                         })
                     }
                 },
+                onRelease = { videoSurfaceKeep.detach() },
                 update = { frame ->
                     val surface = frame.getChildAt(0) as SurfaceView
+                    videoSurfaceKeep.attach(surface)
                     val params = surface.layoutParams as android.widget.FrameLayout.LayoutParams
                     val codedW = if (frameWidth > 0) frameWidth else 0
                     val codedH = if (frameHeight > 0) frameHeight else 0
