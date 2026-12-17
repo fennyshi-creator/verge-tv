@@ -5,6 +5,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,14 +61,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -97,6 +110,7 @@ import com.xxxx.emby_tv.data.model.BaseItemDto
 import com.xxxx.emby_tv.data.model.MediaSourceInfoDto
 import com.xxxx.emby_tv.data.model.PersonInfo
 import com.xxxx.emby_tv.ui.home.ArtRole
+import com.xxxx.emby_tv.ui.motion.Motion
 import com.xxxx.emby_tv.ui.motion.TvFocusHighlight
 import com.xxxx.emby_tv.ui.motion.tvFocusLift
 import com.xxxx.emby_tv.ui.home.HomeImage
@@ -111,9 +125,11 @@ import com.xxxx.emby_tv.ui.home.LocalHomeFont
 import com.xxxx.emby_tv.ui.viewmodel.DetailViewModel
 import com.xxxx.emby_tv.data.local.PreferencesManager
 import com.xxxx.emby_tv.util.EmbyPresentation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 enum class DetailFocus { Play, Version, Cast, Similar }
 
@@ -698,7 +714,96 @@ internal fun ActionRow(
     LaunchedEffect(slot, highlighted) {
         if (highlighted) onAction(actions[slot])
     }
-    Row(
+    val actionsKey = actions.joinToString()
+    val chipLeft = remember(actionsKey) { mutableStateMapOf<Int, Int>() }
+    val chipTop = remember(actionsKey) { mutableStateMapOf<Int, Int>() }
+    val chipWidth = remember(actionsKey) { mutableStateMapOf<Int, Int>() }
+    val chipHeight = remember(actionsKey) { mutableStateMapOf<Int, Int>() }
+    var rowX by remember(actionsKey) { mutableIntStateOf(0) }
+    var rowY by remember(actionsKey) { mutableIntStateOf(0) }
+    val sliderX = remember(actionsKey) { Animatable(0f) }
+    val sliderY = remember(actionsKey) { Animatable(0f) }
+    val sliderW = remember(actionsKey) { Animatable(0f) }
+    val sliderH = remember(actionsKey) { Animatable(0f) }
+    val sliderTrack = remember(actionsKey) { intArrayOf(Int.MIN_VALUE) }
+    val sliderReady = remember(actionsKey) { booleanArrayOf(false) }
+    val targetLeft = rowX + (chipLeft[slot] ?: 0)
+    val targetTop = rowY + (chipTop[slot] ?: 0)
+    val targetWidth = chipWidth[slot] ?: 0
+    val targetHeight = chipHeight[slot] ?: 0
+    LaunchedEffect(actionsKey, slot, targetLeft, targetTop, targetWidth, targetHeight) {
+        if (targetWidth <= 0 || targetHeight <= 0) return@LaunchedEffect
+        val left = targetLeft.toFloat()
+        val top = targetTop.toFloat()
+        val width = targetWidth.toFloat()
+        val height = targetHeight.toFloat()
+        if (ActionSliderMotion.followsLayout(sliderReady[0], sliderTrack[0], slot)) {
+            sliderX.snapTo(left)
+            sliderY.snapTo(top)
+            sliderW.snapTo(width)
+            sliderH.snapTo(height)
+            sliderTrack[0] = slot
+            sliderReady[0] = true
+            return@LaunchedEffect
+        }
+        sliderTrack[0] = slot
+        sliderReady[0] = true
+        coroutineScope {
+            launch { sliderX.animateTo(left, Motion.focus()) }
+            launch { sliderY.animateTo(top, Motion.focus()) }
+            launch { sliderW.animateTo(width, Motion.focus()) }
+            launch { sliderH.animateTo(height, Motion.focus()) }
+        }
+    }
+    val sliderLeft = sliderX.value
+    val sliderTop = sliderY.value
+    val sliderWidth = sliderW.value
+    val sliderHeight = sliderH.value
+    val showSlider = highlighted && sliderWidth > 0f && sliderHeight > 0f
+    val buttonRects = buildList {
+        chipWidth.keys.forEach { index ->
+            val width = chipWidth[index] ?: return@forEach
+            val height = chipHeight[index] ?: return@forEach
+            val left = chipLeft[index] ?: return@forEach
+            val top = chipTop[index] ?: return@forEach
+            if (width <= 0 || height <= 0) return@forEach
+            add(
+                Rect(
+                    left = (rowX + left).toFloat(),
+                    top = (rowY + top).toFloat(),
+                    right = (rowX + left + width).toFloat(),
+                    bottom = (rowY + top + height).toFloat(),
+                ),
+            )
+        }
+    }
+    fun track(index: Int): Modifier = Modifier.onGloballyPositioned { coords ->
+        val pos = coords.positionInParent()
+        val left = pos.x.roundToInt()
+        val top = pos.y.roundToInt()
+        val width = coords.size.width
+        val height = coords.size.height
+        if (chipLeft[index] != left) chipLeft[index] = left
+        if (chipTop[index] != top) chipTop[index] = top
+        if (chipWidth[index] != width) chipWidth[index] = width
+        if (chipHeight[index] != height) chipHeight[index] = height
+    }
+    fun chromeFor(index: Int) = ActionChrome(
+        showSlider = showSlider,
+        sliderLeft = sliderLeft,
+        sliderTop = sliderTop,
+        sliderWidth = sliderWidth,
+        sliderHeight = sliderHeight,
+        buttonLeft = (rowX + (chipLeft[index] ?: 0)).toFloat(),
+        buttonTop = (rowY + (chipTop[index] ?: 0)).toFloat(),
+    )
+    var cursor = 0
+    val playIndex = cursor++
+    val restartIndex = if (resumeChoice) cursor++ else -1
+    val versionButtonIndex = if (showVersion) cursor++ else -1
+    val favoriteIndex = cursor++
+    val playedIndex = cursor++
+    Box(
         modifier
             .focusRequester(focusRequester)
             .focusProperties { down?.let { this.down = it } }
@@ -765,57 +870,150 @@ internal fun ActionRow(
                     }
                     else -> false
                 }
+            }
+            .drawBehind {
+                if (!showSlider) return@drawBehind
+                var gap = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            left = sliderLeft,
+                            top = sliderTop,
+                            right = sliderLeft + sliderWidth,
+                            bottom = sliderTop + sliderHeight,
+                            cornerRadius = CornerRadius(sliderHeight / 2f, sliderHeight / 2f),
+                        ),
+                    )
+                }
+                buttonRects.forEach { rect ->
+                    val cut = Path().apply { addRect(rect) }
+                    val next = Path()
+                    gap = if (next.op(gap, cut, PathOperation.Difference)) next else gap
+                }
+                drawPath(gap, Color.White)
             },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        val playOn = highlighted && actions[slot] == "play"
-        val restartOn = highlighted && actions[slot] == "restart"
-        val versionOn = highlighted && actions[slot] == "version"
-        val favoriteOn = highlighted && actions[slot] == "favorite"
-        val playedOn = highlighted && actions[slot] == "played"
-        PlayPill(label, focused = playOn, onClick = onPlay)
-        if (resumeChoice) {
+        Row(
+            Modifier.onGloballyPositioned { coords ->
+                val pos = coords.positionInParent()
+                val x = pos.x.roundToInt()
+                val y = pos.y.roundToInt()
+                if (rowX != x) rowX = x
+                if (rowY != y) rowY = y
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            val playOn = highlighted && actions[slot] == "play"
+            val restartOn = highlighted && actions[slot] == "restart"
+            val versionOn = highlighted && actions[slot] == "version"
+            val favoriteOn = highlighted && actions[slot] == "favorite"
+            val playedOn = highlighted && actions[slot] == "played"
             PlayPill(
-                label = stringResource(R.string.detail_start_over),
-                focused = restartOn,
-                onClick = onPlayFromStart,
+                label,
+                focused = playOn,
+                onClick = onPlay,
+                chrome = chromeFor(playIndex),
+                modifier = track(playIndex),
             )
-        }
-        if (showVersion) {
-            VersionMark(
-                label = versionLabel,
-                focused = versionOn,
-                onClick = onPickVersion,
-            )
-        }
-        IconBubble(focused = favoriteOn, onClick = onFavorite) {
-            Icon(
-                imageVector = if (favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                contentDescription = null,
-                tint = if (favoriteOn) Color(0xFF161616) else Color.White,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        IconBubble(focused = playedOn, onClick = onPlayed, filled = played) {
-            Icon(
-                imageVector = Icons.Filled.Check,
-                contentDescription = null,
-                tint = if (playedOn) Color(0xFF161616) else Color.White,
-                modifier = Modifier.size(20.dp),
-            )
+            if (resumeChoice) {
+                PlayPill(
+                    label = stringResource(R.string.detail_start_over),
+                    focused = restartOn,
+                    onClick = onPlayFromStart,
+                    chrome = chromeFor(restartIndex),
+                    modifier = track(restartIndex),
+                )
+            }
+            if (showVersion) {
+                VersionMark(
+                    label = versionLabel,
+                    focused = versionOn,
+                    onClick = onPickVersion,
+                    chrome = chromeFor(versionButtonIndex),
+                    modifier = track(versionButtonIndex),
+                )
+            }
+            IconBubble(
+                onClick = onFavorite,
+                chrome = chromeFor(favoriteIndex),
+                modifier = track(favoriteIndex),
+            ) {
+                Icon(
+                    imageVector = if (favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = null,
+                    tint = if (favoriteOn) Color(0xFF161616) else Color.White,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            IconBubble(
+                onClick = onPlayed,
+                filled = played,
+                chrome = chromeFor(playedIndex),
+                modifier = track(playedIndex),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = if (playedOn) Color(0xFF161616) else Color.White,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
 
+private data class ActionChrome(
+    val showSlider: Boolean,
+    val sliderLeft: Float,
+    val sliderTop: Float,
+    val sliderWidth: Float,
+    val sliderHeight: Float,
+    val buttonLeft: Float,
+    val buttonTop: Float,
+)
+
+private fun Modifier.actionFace(
+    shape: Shape,
+    idle: Color,
+    chrome: ActionChrome,
+): Modifier = drawWithContent {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    drawOutline(outline, idle)
+    if (chrome.showSlider && chrome.sliderWidth > 0f && chrome.sliderHeight > 0f) {
+        val clip = Path().apply {
+            when (outline) {
+                is Outline.Rounded -> addRoundRect(outline.roundRect)
+                is Outline.Rectangle -> addRect(outline.rect)
+                is Outline.Generic -> addPath(outline.path)
+            }
+        }
+        clipPath(clip) {
+            drawRoundRect(
+                color = Color.White,
+                topLeft = Offset(
+                    chrome.sliderLeft - chrome.buttonLeft,
+                    chrome.sliderTop - chrome.buttonTop,
+                ),
+                size = Size(chrome.sliderWidth, chrome.sliderHeight),
+                cornerRadius = CornerRadius(chrome.sliderHeight / 2f, chrome.sliderHeight / 2f),
+            )
+        }
+    }
+    drawContent()
+}
+
 @Composable
-private fun PlayPill(label: String, focused: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(50)
+private fun PlayPill(
+    label: String,
+    focused: Boolean,
+    onClick: () -> Unit,
+    chrome: ActionChrome,
+    modifier: Modifier = Modifier,
+) {
     val fg = if (focused) Color(0xFF161616) else Color.White
     Box(
-        Modifier
-            .clip(shape)
-            .background(if (focused) Color.White else Color.White.copy(0.16f))
+        modifier
+            .actionFace(RoundedCornerShape(50), Color.White.copy(0.16f), chrome)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
@@ -828,15 +1026,20 @@ private fun PlayPill(label: String, focused: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun VersionMark(label: String, focused: Boolean, onClick: () -> Unit) {
+private fun VersionMark(
+    label: String,
+    focused: Boolean,
+    onClick: () -> Unit,
+    chrome: ActionChrome,
+    modifier: Modifier = Modifier,
+) {
     val showLabel = EmbyPresentation.versionShowsLabel(focused) && label.isNotBlank()
     val fg = if (focused) Color(0xFF161616) else Color.White
     Row(
-        Modifier
+        modifier
             .height(42.dp)
-            .animateContentSize(com.xxxx.emby_tv.ui.motion.Motion.focus())
-            .clip(RoundedCornerShape(50))
-            .background(if (focused) Color.White else Color.White.copy(0.16f))
+            .animateContentSize(Motion.focus())
+            .actionFace(RoundedCornerShape(50), Color.White.copy(0.16f), chrome)
             .clickable(onClick = onClick)
             .padding(horizontal = if (showLabel) 12.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -857,27 +1060,21 @@ private fun VersionMark(label: String, focused: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun IconBubble(
-    focused: Boolean,
     onClick: () -> Unit,
+    chrome: ActionChrome,
     filled: Boolean = false,
+    modifier: Modifier = Modifier,
     icon: @Composable BoxScope.() -> Unit,
 ) {
+    val idle = if (filled) Color.White.copy(0.28f) else Color.White.copy(0.16f)
     Box(
-        Modifier
+        modifier
             .size(42.dp)
-            .clip(CircleShape)
-            .background(
-                when {
-                    focused -> Color.White
-                    filled -> Color.White.copy(0.28f)
-                    else -> Color.White.copy(0.16f)
-                }
-            )
+            .actionFace(CircleShape, idle, chrome)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) {
-        icon()
-    }
+        content = icon,
+    )
 }
 
 @Composable
