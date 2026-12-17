@@ -69,7 +69,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -78,8 +77,6 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -760,23 +757,6 @@ internal fun ActionRow(
     val sliderWidth = sliderW.value
     val sliderHeight = sliderH.value
     val showSlider = highlighted && sliderWidth > 0f && sliderHeight > 0f
-    val buttonRects = buildList {
-        chipWidth.keys.forEach { index ->
-            val width = chipWidth[index] ?: return@forEach
-            val height = chipHeight[index] ?: return@forEach
-            val left = chipLeft[index] ?: return@forEach
-            val top = chipTop[index] ?: return@forEach
-            if (width <= 0 || height <= 0) return@forEach
-            add(
-                Rect(
-                    left = (rowX + left).toFloat(),
-                    top = (rowY + top).toFloat(),
-                    right = (rowX + left + width).toFloat(),
-                    bottom = (rowY + top + height).toFloat(),
-                ),
-            )
-        }
-    }
     fun track(index: Int): Modifier = Modifier.onGloballyPositioned { coords ->
         val pos = coords.positionInParent()
         val left = pos.x.roundToInt()
@@ -873,23 +853,12 @@ internal fun ActionRow(
             }
             .drawBehind {
                 if (!showSlider) return@drawBehind
-                var gap = Path().apply {
-                    addRoundRect(
-                        RoundRect(
-                            left = sliderLeft,
-                            top = sliderTop,
-                            right = sliderLeft + sliderWidth,
-                            bottom = sliderTop + sliderHeight,
-                            cornerRadius = CornerRadius(sliderHeight / 2f, sliderHeight / 2f),
-                        ),
-                    )
-                }
-                buttonRects.forEach { rect ->
-                    val cut = Path().apply { addRect(rect) }
-                    val next = Path()
-                    gap = if (next.op(gap, cut, PathOperation.Difference)) next else gap
-                }
-                drawPath(gap, Color.White)
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(sliderLeft, sliderTop),
+                    size = Size(sliderWidth, sliderHeight),
+                    cornerRadius = CornerRadius(sliderHeight / 2f, sliderHeight / 2f),
+                )
             },
     ) {
         Row(
@@ -977,29 +946,38 @@ private fun Modifier.actionFace(
     idle: Color,
     chrome: ActionChrome,
 ): Modifier = drawWithContent {
-    val outline = shape.createOutline(size, layoutDirection, this)
-    drawOutline(outline, idle)
-    if (chrome.showSlider && chrome.sliderWidth > 0f && chrome.sliderHeight > 0f) {
-        val clip = Path().apply {
-            when (outline) {
-                is Outline.Rounded -> addRoundRect(outline.roundRect)
-                is Outline.Rectangle -> addRect(outline.rect)
-                is Outline.Generic -> addPath(outline.path)
-            }
-        }
-        clipPath(clip) {
-            drawRoundRect(
-                color = Color.White,
-                topLeft = Offset(
-                    chrome.sliderLeft - chrome.buttonLeft,
-                    chrome.sliderTop - chrome.buttonTop,
+    val face = shape.createOutline(size, layoutDirection, this).asPath()
+    val visible = if (chrome.showSlider && chrome.sliderWidth > 0f && chrome.sliderHeight > 0f) {
+        val slider = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    left = chrome.sliderLeft - chrome.buttonLeft,
+                    top = chrome.sliderTop - chrome.buttonTop,
+                    right = chrome.sliderLeft - chrome.buttonLeft + chrome.sliderWidth,
+                    bottom = chrome.sliderTop - chrome.buttonTop + chrome.sliderHeight,
+                    cornerRadius = CornerRadius(chrome.sliderHeight / 2f, chrome.sliderHeight / 2f),
                 ),
-                size = Size(chrome.sliderWidth, chrome.sliderHeight),
-                cornerRadius = CornerRadius(chrome.sliderHeight / 2f, chrome.sliderHeight / 2f),
             )
         }
+        face.minus(slider)
+    } else {
+        face
     }
+    drawPath(visible, idle)
     drawContent()
+}
+
+private fun Outline.asPath(): Path = Path().apply {
+    when (this@asPath) {
+        is Outline.Rounded -> addRoundRect(roundRect)
+        is Outline.Rectangle -> addRect(rect)
+        is Outline.Generic -> addPath(path)
+    }
+}
+
+private fun Path.minus(other: Path): Path {
+    val next = Path()
+    return if (next.op(this, other, PathOperation.Difference)) next else this
 }
 
 @Composable
