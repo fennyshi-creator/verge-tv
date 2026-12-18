@@ -111,7 +111,7 @@ fun EmbyTvApp() {
             }
 
             isLoggedIn -> {
-                if (navController.currentDestination?.route != "home") {
+                if (com.xxxx.emby_tv.ui.LoggedInRoute.opensHome(navController.currentDestination?.route)) {
                     navController.navigate("home") {
                         popUpTo(0) { inclusive = true }
                     }
@@ -159,6 +159,23 @@ fun EmbyTvApp() {
                             loginViewModel = loginViewModel,
                             mainViewModel = mainViewModel,
                             navController = navController
+                        )
+                    }
+
+                    // 已登录时修改服务器。取消返回原账号，成功后才替换。
+                    composable("server_setup") {
+                        val loginViewModel: LoginViewModel = viewModel()
+                        LoginScreen(
+                            loginViewModel = loginViewModel,
+                            mainViewModel = mainViewModel,
+                            navController = navController,
+                            reconfigure = true,
+                            onReconfigureSuccess = {
+                                navController.navigate("home") {
+                                    popUpTo("home") { inclusive = true }
+                                }
+                            },
+                            onReconfigureCancel = { navController.popBackStack() },
                         )
                     }
 
@@ -213,8 +230,7 @@ fun EmbyTvApp() {
                                 loginViewModel.removeAccount(accountId)
                             },
                             onAddAccount = {
-                                // 退出当前账号，进入登录页面添加新账号
-                                mainViewModel.logout()
+                                navController.navigate("server_setup")
                             }
                         )
                     }
@@ -226,6 +242,10 @@ fun EmbyTvApp() {
                             currentVersion = mainViewModel.currentVersion,
                             onCheckUpdate = { onResult -> mainViewModel.checkForNewer(onResult) },
                             onInstallUpdate = { navController.navigate("update") },
+                            onEditServer = { navController.navigate("server_setup") },
+                            onSwitchAccount = { navController.navigate("account") },
+                            onLogout = { mainViewModel.logout() },
+                            onOpenProxy = { navController.navigate("proxy_settings") },
                         )
                     }
 

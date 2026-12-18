@@ -216,6 +216,30 @@ class EmbyPlaybackTest {
             "https://emby.example/emby/videos/1/master.m3u8",
             EmbyPlayback.resolvePlaybackUrl("https://emby.example", published, forceTranscode = true),
         )
+        val missingTranscode = MediaSourceInfoDto(
+            directStreamUrl = "/videos/1/stream.mkv",
+            transcodingUrl = null,
+        )
+        assertEquals(
+            "https://emby.example/emby/videos/1/stream.mkv",
+            EmbyPlayback.resolvePlaybackUrl("https://emby.example", missingTranscode, forceTranscode = true),
+        )
+        val blankTranscode = MediaSourceInfoDto(
+            container = "hls",
+            path = "https://cdn.example/show/index.m3u8",
+            transcodingUrl = "  ",
+        )
+        assertEquals(
+            "https://cdn.example/show/index.m3u8",
+            EmbyPlayback.resolvePlaybackUrl("https://emby.example", blankTranscode, forceTranscode = true),
+        )
+        assertNull(
+            EmbyPlayback.resolvePlaybackUrl(
+                "https://emby.example",
+                MediaSourceInfoDto(transcodingUrl = null),
+                forceTranscode = true,
+            ),
+        )
     }
 
     @Test
