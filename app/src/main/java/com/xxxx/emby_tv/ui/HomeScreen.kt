@@ -35,6 +35,8 @@ fun HomeScreen(
     homeViewModel: HomeViewModel,
     mainViewModel: MainViewModel,
     navController: NavController,
+    startupCovered: Boolean = false,
+    onHomeReady: () -> Unit = {},
     onSwitchAccount: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -53,6 +55,10 @@ fun HomeScreen(
     val resumeItems = homeViewModel.resumeItems
     val libraryLatestItems = homeViewModel.libraryLatestItems
     val errorMessage = homeViewModel.errorMessage
+    val homeReady = libraryLatestItems != null
+    LaunchedEffect(homeReady) {
+        if (homeReady) onHomeReady()
+    }
 
     LaunchedEffect(errorMessage) {
         if (errorMessage != null) {
@@ -129,7 +135,9 @@ fun HomeScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (libraryLatestItems == null) {
-            StartupLoading()
+            if (!startupCovered) {
+                StartupLoading()
+            }
         } else {
             OfficialHome(
                 resumeItems = resumeItems.orEmpty(),

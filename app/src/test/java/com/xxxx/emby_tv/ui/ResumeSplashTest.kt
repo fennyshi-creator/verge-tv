@@ -6,6 +6,7 @@ import com.google.gson.Gson
 import com.xxxx.emby_tv.UpdateProgress
 import com.xxxx.emby_tv.data.model.BaseItemDto
 import com.xxxx.emby_tv.data.remote.ResumeWatch
+import com.xxxx.emby_tv.ui.components.StartupCover
 import com.xxxx.emby_tv.ui.components.StartupMark
 import com.xxxx.emby_tv.ui.connect.LoginQrMark
 import com.xxxx.emby_tv.ui.home.ConfirmHold
@@ -140,10 +141,16 @@ class ResumeSplashTest {
         val startup = projectFile("app/src/main/java/com/xxxx/emby_tv/ui/components/StartupLoading.kt").readText()
         assertTrue(startup.contains("R.drawable.verge_mark"))
         assertFalse(startup.contains("ic_launcher_foreground"))
+        assertTrue(startup.contains("Column("))
+        assertTrue(startup.contains("StartupMark.GAP_DP"))
+        assertFalse(startup.contains("Modifier.offset"))
 
         val activity = projectFile("app/src/main/java/com/xxxx/emby_tv/MainActivity.kt").readText()
         val route = activity.substringAfter("composable(\"loading\")").substringBefore("composable(\"login\")")
-        assertTrue(route.contains("StartupLoading()"))
+        assertFalse(route.contains("StartupLoading()"))
+        assertTrue(activity.contains("StartupLoading()"))
+        assertTrue(activity.contains("StartupCover.skipsMotion"))
+        assertTrue(activity.contains("fadeOut(Motion.fade())"))
         assertFalse(Regex("(?<!\\w)Loading\\(\\)").containsMatchIn(route))
         val spinner = projectFile("app/src/main/java/com/xxxx/emby_tv/ui/components/Loading.kt").readText()
         assertTrue(spinner.contains("CircularProgressIndicator"))
@@ -188,10 +195,32 @@ class ResumeSplashTest {
         val homeScreen = projectFile("app/src/main/java/com/xxxx/emby_tv/ui/HomeScreen.kt").readText()
         val waiting = homeScreen.substringAfter("if (libraryLatestItems == null)").substringBefore("} else {")
         assertTrue(waiting.contains("StartupLoading()"))
+        assertTrue(waiting.contains("!startupCovered"))
         assertFalse(waiting.contains("CircularProgressIndicator"))
         val gradle = projectFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.53\""))
         assertTrue(gradle.contains("versionCode = 53"))
+    }
+
+    @Test
+    fun startupCoverStaysUpUntilHomeDataAndSkipsTheLoadingSlide() {
+        assertTrue(StartupCover.shows(null, homeReady = false))
+        assertTrue(StartupCover.shows("loading", homeReady = false))
+        assertTrue(StartupCover.shows("home", homeReady = false))
+        assertFalse(StartupCover.shows("home", homeReady = true))
+        assertFalse(StartupCover.shows("login", homeReady = false))
+        assertFalse(StartupCover.shows("settings", homeReady = false))
+        assertTrue(StartupCover.skipsMotion("loading", "home"))
+        assertFalse(StartupCover.skipsMotion("home", "search"))
+        assertFalse(StartupCover.skipsMotion("login", "home"))
+
+        val theme = projectFile("app/src/main/res/values-v31/themes.xml").readText()
+        assertTrue(theme.contains("android:windowBackground\">@drawable/launch_background"))
+        assertTrue(theme.contains("android:windowSplashScreenBackground\">#0E0E0E"))
+        assertTrue(theme.contains("android:windowSplashScreenAnimatedIcon\">@drawable/splash_transparent_icon"))
+        assertTrue(theme.contains("android:windowSplashScreenAnimationDuration\">0"))
+        val icon = projectFile("app/src/main/res/drawable/splash_transparent_icon.xml").readText()
+        assertTrue(icon.contains("@android:color/transparent"))
     }
 
     @Test

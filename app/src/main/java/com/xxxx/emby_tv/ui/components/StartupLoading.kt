@@ -9,8 +9,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -96,14 +98,14 @@ fun StartupLoading(modifier: Modifier = Modifier) {
             .background(Color(StartupMark.BACKGROUND)),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier.graphicsLayer {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.graphicsLayer {
                 scaleX = scale
                 scaleY = scale
                 this.alpha = alpha
                 transformOrigin = TransformOrigin.Center
             },
-            contentAlignment = Alignment.TopCenter,
         ) {
             Box(Modifier.size(imageWidth, imageHeight), contentAlignment = Alignment.Center) {
                 Box(
@@ -127,11 +129,9 @@ fun StartupLoading(modifier: Modifier = Modifier) {
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+            Spacer(Modifier.height(StartupMark.GAP_DP.dp))
             Text(
                 text = "Verge",
-                modifier = Modifier.offset(
-                    y = imageHeight * StartupMark.glyphBottomFraction() + StartupMark.GAP_DP.dp,
-                ),
                 style = TextStyle(
                     color = Color.White,
                     fontSize = StartupMark.WORD_SP.sp,

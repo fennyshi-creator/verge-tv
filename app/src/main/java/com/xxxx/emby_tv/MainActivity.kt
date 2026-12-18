@@ -15,6 +15,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,6 +35,8 @@ import androidx.compose.ui.unit.Density
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.currentBackStackEntryAsState
+import com.xxxx.emby_tv.ui.motion.Motion
 import com.xxxx.emby_tv.ui.motion.ScreenTransition
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -43,6 +50,7 @@ import com.xxxx.emby_tv.ui.ProxySettingsScreen
 import com.xxxx.emby_tv.ui.KeySettingsScreen
 import com.xxxx.emby_tv.ui.SearchScreen
 import com.xxxx.emby_tv.ui.components.BuildGradientBackground
+import com.xxxx.emby_tv.ui.components.StartupCover
 import com.xxxx.emby_tv.ui.components.StartupLoading
 import com.xxxx.emby_tv.ui.theme.ThemeColorManager
 import com.xxxx.emby_tv.ui.viewmodel.MainViewModel
@@ -128,6 +136,11 @@ fun EmbyTvApp() {
         }
     }
 
+    val navEntry by navController.currentBackStackEntryAsState()
+    val route = navEntry?.destination?.route
+    var homeReady by remember { mutableStateOf(false) }
+    val startupCovered = StartupCover.shows(route, homeReady)
+
     // 获取当前主题色
     val context = LocalContext.current
     val currentThemeColor =
@@ -139,17 +152,30 @@ fun EmbyTvApp() {
             color = MaterialTheme.colorScheme.background
         ) {
             BuildGradientBackground(context = context, themeColor = currentThemeColor) {
+                Box(Modifier.fillMaxSize()) {
                 NavHost(
                     navController = navController,
                     startDestination = "loading",
-                    enterTransition = { ScreenTransition.enter() },
-                    exitTransition = { ScreenTransition.exit() },
+                    enterTransition = {
+                        if (StartupCover.skipsMotion(initialState.destination.route, targetState.destination.route)) {
+                            EnterTransition.None
+                        } else {
+                            ScreenTransition.enter()
+                        }
+                    },
+                    exitTransition = {
+                        if (StartupCover.skipsMotion(initialState.destination.route, targetState.destination.route)) {
+                            ExitTransition.None
+                        } else {
+                            ScreenTransition.exit()
+                        }
+                    },
                     popEnterTransition = { ScreenTransition.popEnter() },
                     popExitTransition = { ScreenTransition.popExit() },
                 ) {
-                    // 加载页面
+                    // 凭证检查。标记在 NavHost 之上，这一页本身不另画一份。
                     composable("loading") {
-                        StartupLoading()
+                        Box(Modifier.fillMaxSize())
                     }
 
                     // 登录页面
@@ -201,6 +227,8 @@ fun EmbyTvApp() {
                             homeViewModel = homeViewModel,
                             mainViewModel = mainViewModel,
                             navController = navController,
+                            startupCovered = startupCovered,
+                            onHomeReady = { homeReady = true },
                             onSwitchAccount = {
                                 navController.navigate("account")
                             }
@@ -627,6 +655,15 @@ fun EmbyTvApp() {
                             },
                         )
                     }
+                }
+                AnimatedVisibility(
+                    visible = startupCovered,
+                    enter = EnterTransition.None,
+                    exit = fadeOut(Motion.fade()),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    StartupLoading()
+                }
                 }
             }
         }
