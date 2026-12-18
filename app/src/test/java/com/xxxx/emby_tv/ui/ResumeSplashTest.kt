@@ -198,8 +198,8 @@ class ResumeSplashTest {
         assertTrue(waiting.contains("!startupCovered"))
         assertFalse(waiting.contains("CircularProgressIndicator"))
         val gradle = projectFile("app/build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionName = \"1.0.53\""))
-        assertTrue(gradle.contains("versionCode = 53"))
+        assertTrue(gradle.contains("versionName = \"1.0.55\""))
+        assertTrue(gradle.contains("versionCode = 58"))
     }
 
     @Test
