@@ -1,30 +1,30 @@
 package com.xxxx.emby_tv.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.xxxx.emby_tv.ui.motion.rememberFocusRestore
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.xxxx.emby_tv.R
 import com.xxxx.emby_tv.data.local.PreferencesManager
 import com.xxxx.emby_tv.data.model.BaseItemDto
+import com.xxxx.emby_tv.data.remote.ResumeWatch
 import com.xxxx.emby_tv.data.repository.EmbyRepository
 import com.xxxx.emby_tv.ui.components.DoubleBackExitHandler
 import com.xxxx.emby_tv.ui.components.HomeExitPrompt
 import com.xxxx.emby_tv.ui.components.MenuDialog
-import com.xxxx.emby_tv.ui.home.HomeStyle
+import com.xxxx.emby_tv.ui.components.ResumeDeletePrompt
+import com.xxxx.emby_tv.ui.components.StartupLoading
 import com.xxxx.emby_tv.ui.home.OfficialHome
 import com.xxxx.emby_tv.ui.viewmodel.HomeViewModel
 import com.xxxx.emby_tv.util.EmbyPresentation
@@ -35,12 +35,19 @@ fun HomeScreen(
     homeViewModel: HomeViewModel,
     mainViewModel: MainViewModel,
     navController: NavController,
+    startupCovered: Boolean = false,
+    onHomeReady: () -> Unit = {},
     onSwitchAccount: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var showMenu by remember { mutableStateOf(false) }
     val doubleBackToExit = PreferencesManager(context).doubleBackToExit
     var confirmExit by remember { mutableStateOf(false) }
+    var resumePrompt by remember { mutableStateOf<BaseItemDto?>(null) }
+    var resumePromptIndex by remember { mutableIntStateOf(0) }
+    var resumeBusy by remember { mutableStateOf(false) }
+    var resumeFocusIndex by remember { mutableStateOf<Int?>(null) }
+    var resumeFocusToken by remember { mutableIntStateOf(0) }
     val repository = remember { EmbyRepository.getInstance(context) }
     val serverUrl = repository.serverUrl ?: ""
     val restore = rememberFocusRestore()
@@ -48,6 +55,10 @@ fun HomeScreen(
     val resumeItems = homeViewModel.resumeItems
     val libraryLatestItems = homeViewModel.libraryLatestItems
     val errorMessage = homeViewModel.errorMessage
+    val homeReady = libraryLatestItems != null
+    LaunchedEffect(homeReady) {
+        if (homeReady) onHomeReady()
+    }
 
     LaunchedEffect(errorMessage) {
         if (errorMessage != null) {
@@ -124,13 +135,8 @@ fun HomeScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (libraryLatestItems == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(HomeStyle.background),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+            if (!startupCovered) {
+                StartupLoading()
             }
         } else {
             OfficialHome(
@@ -159,15 +165,62 @@ fun HomeScreen(
                     navController.navigate("favorites")
                 },
                 onSettings = { navController.navigate("settings") },
+                onHoldResume = { item, index ->
+                    if (resumePrompt == null && !resumeBusy) {
+                        resumePrompt = item
+                        resumePromptIndex = index
+                    }
+                },
+                resumeFocusIndex = resumeFocusIndex,
+                resumeFocusToken = resumeFocusToken,
+                onResumeFocusApplied = { resumeFocusIndex = null },
             )
         }
-        if (!showMenu && doubleBackToExit) {
+        if (!showMenu && resumePrompt == null && doubleBackToExit) {
             DoubleBackExitHandler(enabled = true)
-        } else if (!showMenu) {
+        } else if (!showMenu && resumePrompt == null) {
             BackHandler { confirmExit = true }
             if (confirmExit) {
                 HomeExitPrompt(onContinue = { confirmExit = false })
             }
+        }
+        val pendingResume = resumePrompt
+        if (pendingResume != null) {
+            val recordName = listOf(
+                EmbyPresentation.resumeCardTitle(pendingResume),
+                EmbyPresentation.resumeCardSubtitle(pendingResume),
+            ).filter { it.isNotBlank() }.joinToString("  ")
+            ResumeDeletePrompt(
+                name = recordName,
+                busy = resumeBusy,
+                onCancel = {
+                    if (resumeBusy) return@ResumeDeletePrompt
+                    resumeFocusIndex = resumePromptIndex
+                    resumeFocusToken++
+                    resumePrompt = null
+                },
+                onConfirm = {
+                    if (resumeBusy) return@ResumeDeletePrompt
+                    resumeBusy = true
+                    val index = resumePromptIndex
+                    val count = resumeItems.orEmpty().size
+                    homeViewModel.clearResume(pendingResume) { ok ->
+                        resumeBusy = false
+                        resumePrompt = null
+                        resumeFocusIndex = if (ok) {
+                            ResumeWatch.nextFocus(index, count)
+                        } else {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.resume_clear_failed),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            index
+                        }
+                        resumeFocusToken++
+                    }
+                },
+            )
         }
     }
 }

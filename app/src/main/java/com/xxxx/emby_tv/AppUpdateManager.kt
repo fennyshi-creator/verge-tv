@@ -10,6 +10,17 @@ import com.xxxx.emby_tv.R
 import java.io.File
 
 /**
+ * Download percent for a file that can be larger than 21 MB.
+ * Int math (`progress * 100`) overflows there and the bar sticks near 32%.
+ */
+object UpdateProgress {
+    fun percent(progress: Int, max: Int): Int {
+        if (max <= 0) return 0
+        return ((progress.toLong() * 100L) / max.toLong()).toInt().coerceIn(0, 100)
+    }
+}
+
+/**
  * 应用更新管理器
  * 使用 io.github.azhon:appupdate:4.3.6 库实现下载和安装功能
  */
@@ -47,7 +58,7 @@ class AppUpdateManager(private val context: Context) {
                 }
                 
                 override fun downloading(max: Int, progress: Int) {
-                    val percentage = if (max > 0) (progress * 100 / max) else 0
+                    val percentage = UpdateProgress.percent(progress, max)
                     Log.d(TAG, "下载进度: $progress/$max ($percentage%)")
                     onProgress?.invoke(percentage)
                 }
