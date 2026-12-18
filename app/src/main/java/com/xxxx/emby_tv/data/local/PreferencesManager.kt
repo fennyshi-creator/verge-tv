@@ -11,6 +11,27 @@ class PreferencesManager(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("emby_tv", Context.MODE_PRIVATE)
 
+    init {
+        recoverStartupPreferences()
+    }
+
+    /**
+     * Turn off a persisted transcode correction, and put a corrupted subtitle
+     * bottom padding (for example 8 or 16) back to the 标准 ratio.
+     */
+    private fun recoverStartupPreferences() {
+        val correction = prefs.getInt(KEY_PLAYBACK_CORRECTION, PlaybackGuards.CORRECTION_OFF)
+        val cleared = PlaybackGuards.correctionOnStartup(correction)
+        if (correction != cleared) {
+            prefs.edit().putInt(KEY_PLAYBACK_CORRECTION, cleared).apply()
+        }
+        val storedPad = prefs.getFloat(KEY_SUBTITLE_BOTTOM_PADDING, DEFAULT_SUBTITLE_BOTTOM_PADDING)
+        val cleanPad = SubtitleStyle.sanitizePosition(storedPad)
+        if (storedPad != cleanPad) {
+            prefs.edit().putFloat(KEY_SUBTITLE_BOTTOM_PADDING, cleanPad).apply()
+        }
+    }
+
     // === 主题设置 ===
 
     var themeId: String
@@ -107,8 +128,12 @@ class PreferencesManager(context: Context) {
     // === 字幕设置 ===
 
     var subtitleBottomPadding: Float
-        get() = prefs.getFloat(KEY_SUBTITLE_BOTTOM_PADDING, DEFAULT_SUBTITLE_BOTTOM_PADDING)
-        set(value) = prefs.edit().putFloat(KEY_SUBTITLE_BOTTOM_PADDING, value).apply()
+        get() = SubtitleStyle.sanitizePosition(
+            prefs.getFloat(KEY_SUBTITLE_BOTTOM_PADDING, DEFAULT_SUBTITLE_BOTTOM_PADDING),
+        )
+        set(value) = prefs.edit()
+            .putFloat(KEY_SUBTITLE_BOTTOM_PADDING, SubtitleStyle.sanitizePosition(value))
+            .apply()
 
     var subtitleScale: Float
         get() = prefs.getFloat(KEY_SUBTITLE_SCALE, PlaybackMemory.DEFAULT_SUBTITLE_SCALE)

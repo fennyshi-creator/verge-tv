@@ -60,6 +60,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.xxxx.emby_tv.data.local.SubtitleStyle
+import com.xxxx.emby_tv.ui.player.SubtitleInk
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -664,14 +666,9 @@ fun SettingsSheetBody(
     audioStatusLine: String,
     playMode: Int,
     onPlayMode: (Int) -> Unit,
-    playbackCorrection: Int,
-    onCorrection: (Int) -> Unit,
     onLaunchExternal: () -> Unit,
 ) {
     val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
-    val scales = listOf(0.8f to "小", 1f to "标准", 1.25f to "大")
-    val pads = listOf(0.04f to "偏低", 0.08f to "标准", 0.16f to "偏高")
-    val inks = listOf(Color.White to "白色", Color(0xFFFFE14A) to "黄色", Color(0xFF7FDBFF) to "青色")
     val modes = listOf("列表循环", "单集循环", "不循环")
     LazyColumn {
         item {
@@ -681,28 +678,18 @@ fun SettingsSheetBody(
             }
         }
         item {
-            val label = scales.minBy { kotlin.math.abs(it.first - subtitleScale) }.second
-            SheetRow("字幕字号", label) {
-                val index = scales.indexOfFirst { kotlin.math.abs(it.first - subtitleScale) < 0.01f }.let { if (it < 0) 1 else it }
-                onScale(scales[(index + 1) % scales.size].first)
+            SheetRow("字幕字号", SubtitleStyle.scaleLabel(subtitleScale)) {
+                onScale(SubtitleStyle.nextScale(subtitleScale))
             }
         }
         item {
-            val label = pads.minBy { kotlin.math.abs(it.first - subtitlePadding) }.second
-            SheetRow("字幕位置", label) {
-                val index = pads.indexOfFirst { kotlin.math.abs(it.first - subtitlePadding) < 0.01f }.let { if (it < 0) 1 else it }
-                onPadding(pads[(index + 1) % pads.size].first)
+            SheetRow("字幕位置", SubtitleStyle.positionLabel(subtitlePadding)) {
+                onPadding(SubtitleStyle.nextPosition(subtitlePadding))
             }
         }
         item {
-            val label = when (subtitleInk) {
-                Color(0xFFFFE14A) -> "黄色"
-                Color(0xFF7FDBFF) -> "青色"
-                else -> "白色"
-            }
-            SheetRow("字幕颜色", label) {
-                val index = inks.indexOfFirst { it.second == label }.let { if (it < 0) 0 else it }
-                onInk(inks[(index + 1) % inks.size].first)
+            SheetRow("字幕颜色", SubtitleInk.label(subtitleInk)) {
+                onInk(SubtitleInk.next(subtitleInk))
             }
         }
         item {
@@ -803,11 +790,6 @@ fun SettingsSheetBody(
         item {
             SheetRow("播放模式", modes.getOrElse(playMode) { modes[0] }) {
                 onPlayMode((playMode + 1) % modes.size)
-            }
-        }
-        item {
-            SheetRow("播放校正", if (playbackCorrection == 1) "转码" else "关闭") {
-                onCorrection(if (playbackCorrection == 1) 0 else 1)
             }
         }
         item {

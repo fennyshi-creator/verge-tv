@@ -2,6 +2,7 @@ package com.xxxx.emby_tv.ui
 
 import android.annotation.SuppressLint
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -101,6 +102,8 @@ fun ProxySettingsScreen(
     var showPortDialog by remember { mutableStateOf(false) }
     var showUsernameDialog by remember { mutableStateOf(false) }
     var showPasswordDialog by remember { mutableStateOf(false) }
+    val dialogOpen = showHostDialog || showPortDialog || showUsernameDialog || showPasswordDialog
+    BackHandler(enabled = !dialogOpen, onBack = onBack)
 
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(100)

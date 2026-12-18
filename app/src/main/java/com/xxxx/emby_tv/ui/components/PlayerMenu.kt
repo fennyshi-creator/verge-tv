@@ -114,7 +114,6 @@ fun PlayerMenu(
         list.add("Subtitles") // 2 or 1
         list.add("Audio") // 3 or 2
         list.add("Mode")
-        list.add("Correction") // ...
         if (isSeries) list.add("IntroSkip") // 跳过片头仅对电视剧有意义，电影不显示
         list.add("Buffer") // Buffer settings
         list.add("External") // 外部播放器
@@ -169,7 +168,6 @@ fun PlayerMenu(
                                 "Subtitles" -> stringResource(R.string.subtitles)
                                 "Audio" -> stringResource(R.string.audio_label)
                                 "Mode" -> stringResource(R.string.play_mode)
-                                "Correction" -> stringResource(R.string.playback_correction)
                                 "IntroSkip" -> stringResource(R.string.skip_intro)
                                 "Buffer" -> stringResource(R.string.buffer_settings)
                                 else -> title
@@ -251,10 +249,6 @@ fun PlayerMenu(
                             "Audio" -> AudioTab(audioTracks, selectedAudioIndex, onAudioSelect)
                             "Speed" -> SpeedTab(playbackSpeed, onPlaybackSpeedChange)
                             "Mode" -> PlayModeTab(playMode, onPlayModeChange, isSeries)
-                            "Correction" -> PlaybackCorrectionTab(
-                                playbackCorrection,
-                                onPlaybackCorrectionChange
-                            )
                             "IntroSkip" -> IntroSkipTab(
                                 autoSkipIntro,
                                 onAutoSkipIntroChange,

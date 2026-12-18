@@ -44,6 +44,7 @@ import kotlinx.coroutines.withContext
 import com.xxxx.emby_tv.ui.connect.ConnectForm
 import com.xxxx.emby_tv.ui.components.TvInputDialog
 import com.xxxx.emby_tv.ui.components.DoubleBackExitHandler
+import androidx.activity.compose.BackHandler
 import com.xxxx.emby_tv.data.local.PreferencesManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.focus.FocusRequester
@@ -66,6 +67,9 @@ fun LoginScreen(
     loginViewModel: LoginViewModel,
     mainViewModel: MainViewModel,
     navController: NavController,
+    reconfigure: Boolean = false,
+    onReconfigureSuccess: () -> Unit = {},
+    onReconfigureCancel: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -188,6 +192,7 @@ fun LoginScreen(
             password = pass,
             onSuccess = {
                 localServer?.stop()
+                if (reconfigure) onReconfigureSuccess()
             },
             onError = { error ->
                 scope.launch {
@@ -541,7 +546,11 @@ fun LoginScreen(
         }
     }
 
-    DoubleBackExitHandler(doubleBackToExit)
+    if (reconfigure) {
+        BackHandler(onBack = onReconfigureCancel)
+    } else {
+        DoubleBackExitHandler(doubleBackToExit)
+    }
     }
 
     if (showMenu) {

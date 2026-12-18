@@ -26,15 +26,22 @@ object EmbyPlayback {
         forceTranscode: Boolean,
     ): String? {
         if (source == null) return null
-        if (!forceTranscode) {
-            reachable(source.directStreamUrl)?.let { return join(serverUrl, it) }
-            val path = reachable(source.path)
-            if (!path.isNullOrBlank() && isPublishedHls(source.container, path)) {
-                return path
-            }
+        val direct = directPlaybackUrl(serverUrl, source)
+        if (!forceTranscode && direct != null) return direct
+        val transcode = source.transcodingUrl?.takeIf { it.isNotBlank() }?.let { join(serverUrl, it) }
+        if (transcode != null) return transcode
+        // A forced transcode with no TranscodingUrl used to return null and
+        // leave the player spinning. Play the direct stream instead.
+        return direct
+    }
+
+    private fun directPlaybackUrl(serverUrl: String, source: MediaSourceInfoDto): String? {
+        reachable(source.directStreamUrl)?.let { return join(serverUrl, it) }
+        val path = reachable(source.path)
+        if (!path.isNullOrBlank() && isPublishedHls(source.container, path)) {
+            return path
         }
-        val transcode = source.transcodingUrl?.takeIf { it.isNotBlank() } ?: return null
-        return join(serverUrl, transcode)
+        return null
     }
 
     /**

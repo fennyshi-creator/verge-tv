@@ -394,7 +394,9 @@ fun PlayerScreen(
     var ratingNowMs by remember { mutableLongStateOf(0L) }
     var appliedBitstream by remember { mutableStateOf<Boolean?>(null) }
     var subtitleScale by remember { mutableFloatStateOf(preferencesManager.subtitleScale) }
-    var subtitleInk by remember { mutableStateOf(Color(preferencesManager.subtitleInk)) }
+    var subtitleInk by remember {
+        mutableStateOf(com.xxxx.emby_tv.ui.player.SubtitleInk.colorFor(preferencesManager.subtitleInk))
+    }
     var showStats by remember { mutableStateOf(false) }
 
     // 继续播放/从头开始 按钮状态
@@ -2656,11 +2658,6 @@ fun PlayerScreen(
                             val key = if (isSeriesContent) "play_mode" else "play_mode_movie"
                             context.getSharedPreferences("emby_tv_prefs", Context.MODE_PRIVATE)
                                 .edit().putInt(key, mode).apply()
-                        },
-                        playbackCorrection = playbackCorrection,
-                        onCorrection = {
-                            playbackCorrection = it
-                            preferencesManager.playbackCorrection = it
                         },
                         onLaunchExternal = { launchExternalPlayer(null) },
                     )
