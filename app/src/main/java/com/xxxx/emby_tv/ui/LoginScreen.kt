@@ -19,8 +19,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -311,18 +314,20 @@ fun LoginScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                         Box(
-                            Modifier.size(LoginQrMark.GLYPH_BOX_DP.dp),
+                            Modifier.size(LoginQrMark.PLATE_DP.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
                                 Modifier
-                                    .size(LoginQrMark.PLATE_DP.dp)
+                                    .fillMaxSize()
                                     .background(Color.White, CircleShape),
                             )
                             Image(
-                                painter = painterResource(R.drawable.ic_launcher_foreground),
+                                bitmap = ImageBitmap.imageResource(R.drawable.verge_mark),
                                 contentDescription = null,
-                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit,
+                                filterQuality = FilterQuality.High,
+                                modifier = Modifier.size(LoginQrMark.MARK_DP.dp),
                             )
                         }
                     }

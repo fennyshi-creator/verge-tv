@@ -3,6 +3,7 @@ package com.xxxx.emby_tv.ui
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import com.google.gson.Gson
+import com.xxxx.emby_tv.UpdateProgress
 import com.xxxx.emby_tv.data.model.BaseItemDto
 import com.xxxx.emby_tv.data.remote.ResumeWatch
 import com.xxxx.emby_tv.ui.components.StartupMark
@@ -104,15 +105,17 @@ class ResumeSplashTest {
         assertTrue(StartupMark.SCALE_MAX - StartupMark.SCALE_MIN <= 0.04f)
         assertTrue(StartupMark.SCALE_MIN < StartupMark.SCALE_MAX)
         assertEquals(0xFF0E0E0EL, StartupMark.BACKGROUND)
-        val image = ImageIO.read(projectFile("app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png"))
-        assertEquals(StartupMark.BITMAP_PX, image.width)
-        var minX = image.width
-        var minY = image.height
+        val mark = ImageIO.read(projectFile("app/src/main/res/drawable-nodpi/verge_mark.png"))
+        assertEquals(StartupMark.BITMAP_W, mark.width)
+        assertEquals(StartupMark.BITMAP_H, mark.height)
+        assertTrue(mark.width >= 512)
+        var minX = mark.width
+        var minY = mark.height
         var maxX = 0
         var maxY = 0
-        for (y in 0 until image.height) {
-            for (x in 0 until image.width) {
-                if ((image.getRGB(x, y) ushr 24) > 10) {
+        for (y in 0 until mark.height) {
+            for (x in 0 until mark.width) {
+                if ((mark.getRGB(x, y) ushr 24) > 8) {
                     if (x < minX) minX = x
                     if (y < minY) minY = y
                     if (x > maxX) maxX = x
@@ -124,8 +127,19 @@ class ResumeSplashTest {
         assertEquals(StartupMark.GLYPH_TOP_PX, minY)
         assertEquals(StartupMark.GLYPH_WIDTH_PX, maxX - minX + 1)
         assertEquals(StartupMark.GLYPH_HEIGHT_PX, maxY - minY + 1)
-        val glyphHeight = StartupMark.imageDp() * StartupMark.glyphHeightFraction()
+        assertEquals(0, mark.getRGB(0, 0) ushr 24)
+        val glyphWidth = StartupMark.imageWidthDp() * StartupMark.glyphWidthFraction()
+        val glyphHeight = StartupMark.imageHeightDp() * StartupMark.glyphHeightFraction()
+        assertEquals(92f, glyphWidth, 0.2f)
         assertTrue(glyphHeight in 76f..84f)
+        val launcher = ImageIO.read(
+            projectFile("app/src/main/res/drawable-anydpi-v26/ic_launcher_foreground.png"),
+        )
+        assertEquals(864, launcher.width)
+
+        val startup = projectFile("app/src/main/java/com/xxxx/emby_tv/ui/components/StartupLoading.kt").readText()
+        assertTrue(startup.contains("R.drawable.verge_mark"))
+        assertFalse(startup.contains("ic_launcher_foreground"))
 
         val activity = projectFile("app/src/main/java/com/xxxx/emby_tv/MainActivity.kt").readText()
         val route = activity.substringAfter("composable(\"loading\")").substringBefore("composable(\"login\")")
@@ -152,8 +166,11 @@ class ResumeSplashTest {
         assertTrue(LoginQrMark.staysScannable())
         assertTrue(LoginQrMark.plateFraction() < 0.25f)
         val login = projectFile("app/src/main/java/com/xxxx/emby_tv/ui/LoginScreen.kt").readText()
-        assertTrue(login.contains("ic_launcher_foreground"))
+        assertTrue(login.contains("R.drawable.verge_mark"))
+        assertTrue(login.contains("ContentScale.Fit"))
+        assertFalse(login.contains("ic_launcher_foreground"))
         assertTrue(login.contains("LoginQrMark"))
+        assertTrue(LoginQrMark.MARK_DP < LoginQrMark.PLATE_DP)
         assertFalse(login.contains("PlayArrow"))
         assertFalse(login.contains("0xFF52B54B"))
         val search = projectFile("app/src/main/java/com/xxxx/emby_tv/ui/SearchScreen.kt").readText()
@@ -168,8 +185,24 @@ class ResumeSplashTest {
         val home = projectFile("app/src/main/java/com/xxxx/emby_tv/ui/home/OfficialHome.kt").readText()
         assertTrue(home.contains("stringResource(R.string.resume_hold_hint)"))
         assertTrue(home.contains("if (continueFocused) resumeHoldHint else null"))
+        val homeScreen = projectFile("app/src/main/java/com/xxxx/emby_tv/ui/HomeScreen.kt").readText()
+        val waiting = homeScreen.substringAfter("if (libraryLatestItems == null)").substringBefore("} else {")
+        assertTrue(waiting.contains("StartupLoading()"))
+        assertFalse(waiting.contains("CircularProgressIndicator"))
         val gradle = projectFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("versionName = \"1.0.53\""))
         assertTrue(gradle.contains("versionCode = 53"))
+    }
+
+    @Test
+    fun downloadPercentUsesLongMathPastTheIntOverflow() {
+        val mb = 1024 * 1024
+        assertEquals(0, UpdateProgress.percent(0, 66 * mb))
+        assertEquals(33, UpdateProgress.percent(22 * mb, 66 * mb))
+        assertEquals(60, UpdateProgress.percent(60, 100))
+        assertEquals(100, UpdateProgress.percent(66 * mb, 66 * mb))
+        assertEquals(0, UpdateProgress.percent(22 * mb, 0))
+        assertEquals(0, UpdateProgress.percent(22 * mb, -1))
+        assertTrue(22 * mb * 100 < 0)
     }
 }

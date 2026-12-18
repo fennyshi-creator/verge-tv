@@ -19,9 +19,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -30,13 +33,12 @@ import androidx.compose.ui.unit.sp
 import com.xxxx.emby_tv.R
 
 /**
- * Startup route only. The approved mark is the smaller one: on a 960dp-wide
- * TV the triangle is about 92dp wide, with "Verge" just under it. Logo, glow,
- * and word ease together over 1.8 seconds. The scale change stays slight.
+ * Startup route and the home wait. The approved mark is the smaller one: on a
+ * 960dp-wide TV the triangle is about 92dp wide, with "Verge" 16dp under it.
+ * Logo, glow, and word ease together over 1.8 seconds. The scale change stays slight.
  *
- * ic_launcher_foreground is the transparent triangle. Its glyph sits inside
- * the adaptive-icon padding, so the image box is larger than the visible mark
- * and the word is placed from the glyph's bottom, not the bitmap's bottom.
+ * The bitmap is drawable-nodpi/verge_mark.png, a tight crop of the triangle.
+ * nodpi keeps Android from density-scaling it into a blur.
  */
 object StartupMark {
     const val BACKGROUND = 0xFF0E0E0E
@@ -51,21 +53,23 @@ object StartupMark {
     const val GLYPH_WIDTH_DP = 92
     const val GAP_DP = 16
     const val WORD_SP = 24
-    const val GLOW_FRACTION = 0.78f
+    const val GLOW_FRACTION = 1.4f
 
-    /** Opaque bounds of drawable-xxxhdpi/ic_launcher_foreground.png (432px). */
-    const val BITMAP_PX = 432
-    const val GLYPH_LEFT_PX = 128
-    const val GLYPH_TOP_PX = 125
-    const val GLYPH_WIDTH_PX = 204
-    const val GLYPH_HEIGHT_PX = 176
+    /** drawable-nodpi/verge_mark.png, cropped from the launcher triangle. */
+    const val BITMAP_W = 512
+    const val BITMAP_H = 445
+    const val GLYPH_LEFT_PX = 7
+    const val GLYPH_TOP_PX = 7
+    const val GLYPH_WIDTH_PX = 497
+    const val GLYPH_HEIGHT_PX = 431
 
-    fun glyphWidthFraction(): Float = GLYPH_WIDTH_PX.toFloat() / BITMAP_PX
-    fun glyphTopFraction(): Float = GLYPH_TOP_PX.toFloat() / BITMAP_PX
-    fun glyphHeightFraction(): Float = GLYPH_HEIGHT_PX.toFloat() / BITMAP_PX
-    fun glyphBottomFraction(): Float = glyphTopFraction() + glyphHeightFraction()
+    fun glyphWidthFraction(): Float = GLYPH_WIDTH_PX.toFloat() / BITMAP_W
+    fun glyphTopFraction(): Float = GLYPH_TOP_PX.toFloat() / BITMAP_H
+    fun glyphHeightFraction(): Float = GLYPH_HEIGHT_PX.toFloat() / BITMAP_H
+    fun glyphBottomFraction(): Float = (GLYPH_TOP_PX + GLYPH_HEIGHT_PX).toFloat() / BITMAP_H
 
-    fun imageDp(): Float = GLYPH_WIDTH_DP / glyphWidthFraction()
+    fun imageWidthDp(): Float = GLYPH_WIDTH_DP / glyphWidthFraction()
+    fun imageHeightDp(): Float = imageWidthDp() * BITMAP_H / BITMAP_W
 }
 
 private val breathEase = CubicBezierEasing(0.45f, 0.05f, 0.55f, 0.95f)
@@ -84,7 +88,8 @@ fun StartupLoading(modifier: Modifier = Modifier) {
     val alpha = StartupMark.ALPHA_MIN + (StartupMark.ALPHA_MAX - StartupMark.ALPHA_MIN) * breath
     val scale = StartupMark.SCALE_MIN + (StartupMark.SCALE_MAX - StartupMark.SCALE_MIN) * breath
     val glow = StartupMark.GLOW_MIN + (StartupMark.GLOW_MAX - StartupMark.GLOW_MIN) * breath
-    val image = StartupMark.imageDp().dp
+    val imageWidth = StartupMark.imageWidthDp().dp
+    val imageHeight = StartupMark.imageHeightDp().dp
     Box(
         modifier
             .fillMaxSize()
@@ -100,10 +105,10 @@ fun StartupLoading(modifier: Modifier = Modifier) {
             },
             contentAlignment = Alignment.TopCenter,
         ) {
-            Box(Modifier.size(image), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(imageWidth, imageHeight), contentAlignment = Alignment.Center) {
                 Box(
                     Modifier
-                        .size(image * StartupMark.GLOW_FRACTION)
+                        .size(imageWidth * StartupMark.GLOW_FRACTION)
                         .background(
                             Brush.radialGradient(
                                 listOf(
@@ -115,15 +120,17 @@ fun StartupLoading(modifier: Modifier = Modifier) {
                         ),
                 )
                 Image(
-                    painter = painterResource(R.drawable.ic_launcher_foreground),
+                    bitmap = ImageBitmap.imageResource(R.drawable.verge_mark),
                     contentDescription = "Verge",
+                    contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.High,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
             Text(
                 text = "Verge",
                 modifier = Modifier.offset(
-                    y = image * StartupMark.glyphBottomFraction() + StartupMark.GAP_DP.dp,
+                    y = imageHeight * StartupMark.glyphBottomFraction() + StartupMark.GAP_DP.dp,
                 ),
                 style = TextStyle(
                     color = Color.White,

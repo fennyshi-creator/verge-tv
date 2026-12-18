@@ -11,8 +11,11 @@ object LoginQrMark {
     const val TILE_DP = 248
     const val PADDING_DP = 18
     const val PLATE_DP = 46
-    /** Bitmap box. The triangle occupies about half of it, so the white plate still shows a rim. */
-    const val GLYPH_BOX_DP = 74
+    /**
+     * Fitted size of verge_mark inside the plate. The nodpi bitmap is almost
+     * all triangle, so this stays inside the 46dp circle and leaves a white rim.
+     */
+    const val MARK_DP = 34
 
     fun codeDp(): Int = TILE_DP - PADDING_DP * 2
 

@@ -2,10 +2,8 @@ package com.xxxx.emby_tv.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -14,11 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.xxxx.emby_tv.ui.motion.rememberFocusRestore
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.xxxx.emby_tv.R
 import com.xxxx.emby_tv.data.local.PreferencesManager
@@ -29,7 +24,7 @@ import com.xxxx.emby_tv.ui.components.DoubleBackExitHandler
 import com.xxxx.emby_tv.ui.components.HomeExitPrompt
 import com.xxxx.emby_tv.ui.components.MenuDialog
 import com.xxxx.emby_tv.ui.components.ResumeDeletePrompt
-import com.xxxx.emby_tv.ui.home.HomeStyle
+import com.xxxx.emby_tv.ui.components.StartupLoading
 import com.xxxx.emby_tv.ui.home.OfficialHome
 import com.xxxx.emby_tv.ui.viewmodel.HomeViewModel
 import com.xxxx.emby_tv.util.EmbyPresentation
@@ -134,14 +129,7 @@ fun HomeScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (libraryLatestItems == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(HomeStyle.background),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
-            }
+            StartupLoading()
         } else {
             OfficialHome(
                 resumeItems = resumeItems.orEmpty(),
