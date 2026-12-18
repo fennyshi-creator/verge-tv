@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.xxxx.emby_tv.data.remote.ResumeWatch
 import com.xxxx.emby_tv.data.repository.EmbyRepository
 import com.xxxx.emby_tv.data.model.BaseItemDto
 import com.xxxx.emby_tv.util.CollectionRefresh
@@ -128,5 +129,29 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearError() {
         errorMessage = null
+    }
+
+    /**
+     * Removes one continue-watching card after the server accepts it.
+     * A failed call leaves the list as it was.
+     */
+    fun clearResume(item: BaseItemDto, onResult: (Boolean) -> Unit) {
+        val id = ResumeWatch.targetId(item)
+        if (id == null) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            val ok = try {
+                repository.clearResume(id)
+            } catch (e: Exception) {
+                ErrorHandler.logError("HomeViewModel", "清除继续观看失败", e)
+                false
+            }
+            if (ok) {
+                resumeItems = resumeItems.orEmpty().filterNot { it.id == id }
+            }
+            onResult(ok)
+        }
     }
 }

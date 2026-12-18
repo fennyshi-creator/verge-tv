@@ -1341,6 +1341,30 @@ object EmbyApi {
         return httpNoContent(context, serverUrl, apiKey, deviceId, path, if (played) "POST" else "DELETE")
     }
 
+    /**
+     * Drops one item from continue watching for this user: position back to
+     * the start, and unplayed. Does not delete the file.
+     */
+    suspend fun clearResume(
+        context: Context,
+        serverUrl: String,
+        apiKey: String,
+        deviceId: String,
+        userId: String,
+        itemId: String,
+    ): Boolean {
+        val path = ResumeWatch.path(userId, itemId) + "?X-Emby-Token=$apiKey"
+        return httpNoContent(
+            context,
+            serverUrl,
+            apiKey,
+            deviceId,
+            path,
+            "POST",
+            gson.toJson(ResumeWatch.Body()),
+        )
+    }
+
     private fun parseRecommendations(element: com.google.gson.JsonElement): List<RecommendationDto> {
         val array = when {
             element.isJsonArray -> element.asJsonArray
@@ -1463,6 +1487,7 @@ object EmbyApi {
         deviceId: String,
         url: String,
         method: String,
+        jsonBody: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val connector = if (url.contains("?")) "&" else "?"
         val params = "${connector}deviceId=$deviceId&X-Emby-Client=$CLIENT" +
@@ -1471,7 +1496,7 @@ object EmbyApi {
         val fullUrl = "$serverUrl/emby$url$params"
         val builder = Request.Builder().url(fullUrl).addHeader("Accept", "application/json")
         when (method) {
-            "POST" -> builder.post("{}".toRequestBody(JSON_MEDIA_TYPE))
+            "POST" -> builder.post((jsonBody ?: "{}").toRequestBody(JSON_MEDIA_TYPE))
             "DELETE" -> builder.delete()
             else -> builder.get()
         }

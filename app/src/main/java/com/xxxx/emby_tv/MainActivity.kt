@@ -43,7 +43,7 @@ import com.xxxx.emby_tv.ui.ProxySettingsScreen
 import com.xxxx.emby_tv.ui.KeySettingsScreen
 import com.xxxx.emby_tv.ui.SearchScreen
 import com.xxxx.emby_tv.ui.components.BuildGradientBackground
-import com.xxxx.emby_tv.ui.components.Loading
+import com.xxxx.emby_tv.ui.components.StartupLoading
 import com.xxxx.emby_tv.ui.theme.ThemeColorManager
 import com.xxxx.emby_tv.ui.viewmodel.MainViewModel
 import com.xxxx.emby_tv.ui.viewmodel.HomeViewModel
@@ -149,7 +149,7 @@ fun EmbyTvApp() {
                 ) {
                     // 加载页面
                     composable("loading") {
-                        Loading()
+                        StartupLoading()
                     }
 
                     // 登录页面

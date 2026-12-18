@@ -714,6 +714,19 @@ class EmbyRepository private constructor(private val context: Context) {
         )
     }
 
+    /** Clears this user's resume point for one movie or episode. */
+    suspend fun clearResume(itemId: String): Boolean {
+        requireLoggedIn()
+        return EmbyApi.clearResume(
+            context,
+            session.serverUrl!!,
+            session.apiKey!!,
+            session.deviceId,
+            session.userId!!,
+            itemId,
+        )
+    }
+
     // === 内部方法 ===
 
     private fun requireLoggedIn() {

@@ -45,6 +45,7 @@ import com.xxxx.emby_tv.data.model.BaseItemDto
 import com.xxxx.emby_tv.ui.focus.navigationSound
 import com.xxxx.emby_tv.ui.focus.playNavigationSound
 import com.xxxx.emby_tv.ui.home.ArtRole
+import com.xxxx.emby_tv.ui.home.ConfirmHold
 import com.xxxx.emby_tv.ui.library.LibraryActivation
 import com.xxxx.emby_tv.ui.home.ArtworkPrefetch
 import com.xxxx.emby_tv.ui.home.HomeStyle
@@ -70,6 +71,8 @@ fun TvLeadingRow(
     onFocusedIndex: ((Int) -> Unit)? = null,
     onExitDown: (() -> Unit)? = null,
     onExitUp: (() -> Unit)? = null,
+    onRowFocusChanged: ((Boolean) -> Unit)? = null,
+    onHoldConfirm: ((BaseItemDto, Int) -> Unit)? = null,
     initialWindowStart: Int = 0,
     initialIndex: Int = -1,
     forceFocused: Boolean = false,
@@ -98,6 +101,7 @@ fun TvLeadingRow(
         var windowStart by remember(total, fullSlots) { mutableIntStateOf(startWindow) }
         var slot by remember(total) { mutableIntStateOf(startSlot) }
         var rowFocused by remember { mutableStateOf(forceFocused) }
+        val confirmHold = remember { ConfirmHold() }
         var repeating by remember { mutableStateOf(false) }
         var lastMove by remember { mutableLongStateOf(0L) }
         if (windowStart > maxStart) windowStart = maxStart
@@ -196,12 +200,39 @@ fun TvLeadingRow(
                     down?.let { this.down = it }
                 }
                 .onFocusChanged {
-                    rowFocused = it.isFocused || forceFocused
-                    if (it.isFocused) onFocused?.invoke()
+                    val focused = it.isFocused
+                    rowFocused = focused || forceFocused
+                    if (focused) onFocused?.invoke()
+                    onRowFocusChanged?.invoke(focused)
                 }
                 .focusable()
                 .navigationSound()
                 .onKeyEvent { event ->
+                    val holdConfirm = onHoldConfirm
+                    if (holdConfirm != null) {
+                        when (
+                            confirmHold.onEvent(
+                                event.type,
+                                event.key,
+                                event.nativeKeyEvent.repeatCount > 0,
+                                System.currentTimeMillis(),
+                            )
+                        ) {
+                            ConfirmHold.Action.Ignore -> Unit
+                            ConfirmHold.Action.Consume -> return@onKeyEvent true
+                            ConfirmHold.Action.Activate -> {
+                                if (focusedIndex >= items.size) onTrailing?.invoke() else {
+                                    com.xxxx.emby_tv.ui.detail.DetailPreviewStore.note(items[focusedIndex])
+                                    onActivate(items[focusedIndex])
+                                }
+                                return@onKeyEvent true
+                            }
+                            ConfirmHold.Action.Hold -> {
+                                if (focusedIndex < items.size) holdConfirm(items[focusedIndex], focusedIndex)
+                                return@onKeyEvent true
+                            }
+                        }
+                    }
                     if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                     when (event.key) {
                         Key.DirectionDown -> if (onExitDown != null) { onExitDown(); true } else false

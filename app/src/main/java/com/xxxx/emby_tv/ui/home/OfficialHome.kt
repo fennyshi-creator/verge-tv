@@ -139,6 +139,10 @@ fun OfficialHome(
     requestInitialFocus: Boolean = true,
     continueWindowStart: Int = 0,
     forceContinueFocus: Boolean = false,
+    onHoldResume: (BaseItemDto, Int) -> Unit = { _, _ -> },
+    resumeFocusIndex: Int? = null,
+    resumeFocusToken: Int = 0,
+    onResumeFocusApplied: () -> Unit = {},
     fontFamily: FontFamily = FontFamily.Default,
     modifier: Modifier = Modifier,
 ) {
@@ -240,6 +244,32 @@ fun OfficialHome(
             target.requestFocus()
         } catch (_: IllegalStateException) {
         }
+    }
+    var continueFocused by remember { mutableStateOf(false) }
+    val resumeHoldHint = stringResource(R.string.resume_hold_hint)
+    val pinnedContinue = resumeFocusIndex
+        ?.takeIf { it >= 0 && resumeItems.isNotEmpty() }
+        ?.coerceAtMost(resumeItems.lastIndex)
+    LaunchedEffect(resumeFocusToken) {
+        if (resumeFocusToken == 0) return@LaunchedEffect
+        val index = resumeFocusIndex
+        val target = when {
+            index != null && index >= 0 && showContinue -> continueFocus
+            libraryIndex >= 0 -> libraryFocus
+            heroItem != null -> heroFocus
+            else -> homeTabFocus
+        }
+        repeat(2) { withFrameNanos { } }
+        try {
+            target.requestFocus()
+        } catch (_: IllegalStateException) {
+            withFrameNanos { }
+            try {
+                target.requestFocus()
+            } catch (_: IllegalStateException) {
+            }
+        }
+        onResumeFocusApplied()
     }
 
     val keepStill = remember {
@@ -360,7 +390,13 @@ fun OfficialHome(
                             .offset(y = HomeMask.shiftDp("continue").dp)
                             .stageAnchor(continueIndex),
                     ) {
-                        StageTitle(stringResource(R.string.continue_watching), continueIndex, stage, scroll)
+                        StageTitle(
+                            stringResource(R.string.continue_watching),
+                            continueIndex,
+                            stage,
+                            scroll,
+                            hint = if (continueFocused) resumeHoldHint else null,
+                        )
                         TvLeadingRow(
                             items = resumeItems,
                             cardWidth = HomeStyle.continueWidth,
@@ -370,8 +406,11 @@ fun OfficialHome(
                             up = heroFocus,
                             down = if (libraries.isNotEmpty()) libraryFocus else null,
                             initialWindowStart = continueWindowStart,
-                            initialIndex = if (restoreRowKey == "resume") indexOfId(resumeItems) else -1,
+                            initialIndex = pinnedContinue
+                                ?: if (restoreRowKey == "resume") indexOfId(resumeItems) else -1,
                             forceFocused = forceContinueFocus,
+                            onRowFocusChanged = { continueFocused = it },
+                            onHoldConfirm = onHoldResume,
                             imageUrls = resumeItems.map { thumbUrl(serverUrl, it) },
                             backdropUrls = resumeItems.map { if (serverUrl.isBlank()) "" else Utils.getBackdropUrl(serverUrl, it, 1280) },
                             prefetchRole = ArtRole.Thumb,
@@ -552,23 +591,43 @@ private fun StageTitle(
     index: Int,
     stage: com.xxxx.emby_tv.ui.motion.StageScroll,
     scroll: androidx.compose.foundation.ScrollState,
+    hint: String? = null,
 ) {
     val span = with(LocalDensity.current) { 240.dp.roundToPx() }
-    HomeText(
-        text = text,
-        fontSize = HomeStyle.sectionSize,
-        color = HomeStyle.title,
-        modifier = Modifier
-            .padding(start = HomeStyle.gutter, end = HomeStyle.gutter, top = 12.dp, bottom = 10.dp)
-            .graphicsLayer {
-                val top = stage.tops.getOrElse(index) { 0 }
-                val distance = (top - scroll.value) - stage.stagePx
-                val scale = StageDock.titleScale(distance, span)
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = TransformOrigin(0f, 0.5f)
-            },
-    )
+    val scaleMod = Modifier.graphicsLayer {
+        val top = stage.tops.getOrElse(index) { 0 }
+        val distance = (top - scroll.value) - stage.stagePx
+        val scale = StageDock.titleScale(distance, span)
+        scaleX = scale
+        scaleY = scale
+        transformOrigin = TransformOrigin(0f, 0.5f)
+    }
+    val inset = Modifier.padding(start = HomeStyle.gutter, end = HomeStyle.gutter, top = 12.dp, bottom = 10.dp)
+    if (hint.isNullOrBlank()) {
+        HomeText(
+            text = text,
+            fontSize = HomeStyle.sectionSize,
+            color = HomeStyle.title,
+            modifier = inset.then(scaleMod),
+        )
+        return
+    }
+    Row(
+        modifier = inset.then(scaleMod),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HomeText(
+            text = text,
+            fontSize = HomeStyle.sectionSize,
+            color = HomeStyle.title,
+        )
+        HomeText(
+            text = hint,
+            fontSize = 13.sp,
+            color = Color.White.copy(alpha = 0.38f),
+            modifier = Modifier.padding(start = 12.dp),
+        )
+    }
 }
 
 @Composable

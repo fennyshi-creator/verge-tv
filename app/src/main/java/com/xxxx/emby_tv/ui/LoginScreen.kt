@@ -7,9 +7,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -42,6 +43,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.xxxx.emby_tv.ui.connect.ConnectForm
+import com.xxxx.emby_tv.ui.connect.LoginQrMark
 import com.xxxx.emby_tv.ui.components.TvInputDialog
 import com.xxxx.emby_tv.ui.components.DoubleBackExitHandler
 import androidx.activity.compose.BackHandler
@@ -298,9 +300,9 @@ fun LoginScreen(
                 if (qrCodeBitmap != null) {
                     Box(
                         Modifier
-                            .size(248.dp)
+                            .size(LoginQrMark.TILE_DP.dp)
                             .background(Color.White, RoundedCornerShape(28.dp))
-                            .padding(18.dp),
+                            .padding(LoginQrMark.PADDING_DP.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Image(
@@ -309,12 +311,19 @@ fun LoginScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                         Box(
-                            Modifier
-                                .size(42.dp)
-                                .background(Color(0xFF52B54B), RoundedCornerShape(12.dp)),
+                            Modifier.size(LoginQrMark.GLYPH_BOX_DP.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White)
+                            Box(
+                                Modifier
+                                    .size(LoginQrMark.PLATE_DP.dp)
+                                    .background(Color.White, CircleShape),
+                            )
+                            Image(
+                                painter = painterResource(R.drawable.ic_launcher_foreground),
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                     }
                     Spacer(modifier = Modifier.height(22.dp))
