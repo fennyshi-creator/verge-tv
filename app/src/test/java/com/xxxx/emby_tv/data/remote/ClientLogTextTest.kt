@@ -150,37 +150,44 @@ class ClientLogTextTest {
     }
 
     @Test
-    fun playbackDoesNotWriteOrUploadALog() {
+    fun diagnosticBuildWritesAndUploadsALogOnlyWhenAsked() {
         val roots = listOf(File("app/src/main"), File("src/main"), File("../app/src/main"))
         val root = roots.firstOrNull { it.isDirectory } ?: error("missing app sources")
         val kotlin = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
         val app = kotlin.first { it.name == "App.kt" }.readText()
-        assertFalse(kotlin.any { it.name == "ClientLogUploader.kt" })
-        assertFalse(app.contains("FsPassthroughLog"))
+        assertTrue(kotlin.any { it.name == "ClientLogUploader.kt" })
+        assertTrue(app.contains("FsPassthroughLog.attach"))
+        assertFalse(app.contains("uploadCurrentAsync"))
         assertFalse(app.contains("ClientLogUploader"))
         assertTrue(app.contains("setDefaultUncaughtExceptionHandler"))
         assertTrue(app.contains("error_proxy_connection"))
         val screen = File(root, "java/com/xxxx/emby_tv/ui/SettingsScreen.kt").readText()
-        assertFalse(screen.contains("上传播放日志"))
-        assertFalse(screen.contains("uploadCurrentAsync"))
-        assertFalse(screen.contains("已上传"))
-        assertFalse(screen.contains("暂无播放日志"))
+        assertTrue(screen.contains("上传播放日志"))
+        assertTrue(screen.contains("uploadCurrentAsync"))
         val player = File(root, "java/com/xxxx/emby_tv/ui/PlayerScreen.kt").readText()
-        assertFalse(player.contains("FsPassthroughLog"))
-        val nativeRoots = listOf(
-            File("third_party/fsplayer/ijkmedia/ijksdl/android/android_audiotrack.c"),
-            File("../third_party/fsplayer/ijkmedia/ijksdl/android/android_audiotrack.c"),
-            File("../../third_party/fsplayer/ijkmedia/ijksdl/android/android_audiotrack.c"),
-        )
-        val native = nativeRoots.first { it.isFile }.readText()
-        assertTrue(native.contains("fs_playback_log_enabled = 0"))
-        assertTrue(native.contains("if (!fs_playback_log_enabled || !line)"))
+        assertTrue(player.contains("PlaybackDiag.start"))
+        assertTrue(player.contains("ui buffering") || player.contains("setUiBuffering"))
+        val uploader = File(root, "java/com/xxxx/emby_tv/data/remote/ClientLogUploader.kt").readText()
+        assertTrue(uploader.contains("version="))
+        assertTrue(uploader.contains("BuildConfig.VERSION_NAME"))
+        assertFalse(uploader.contains("fun uploadOnStartup"))
         val loggerRoots = listOf(
             File("third_party/fsplayer/android/fsplayer/src/main/java/com/debugly/fsplayer/audio/FsPassthroughLog.java"),
             File("../third_party/fsplayer/android/fsplayer/src/main/java/com/debugly/fsplayer/audio/FsPassthroughLog.java"),
         )
         val logger = loggerRoots.first { it.isFile }.readText()
+        assertTrue(logger.contains("fs-passthrough-log"))
         val enqueue = logger.substring(logger.indexOf("void enqueue"), logger.indexOf("byte[] data"))
         assertTrue(enqueue.contains("if (file == null)"))
+        val diag = File(root, "java/com/xxxx/emby_tv/ui/player/PlaybackDiag.kt").readText()
+        val trackRoots = listOf(
+            File("third_party/fsplayer/android/fsplayer/src/main/java/com/debugly/fsplayer/audio/FsEncodedAudioTrack.java"),
+            File("../third_party/fsplayer/android/fsplayer/src/main/java/com/debugly/fsplayer/audio/FsEncodedAudioTrack.java"),
+        )
+        val track = trackRoots.first { it.isFile }.readText()
+        assertTrue(track.contains("getUnderrunCount"))
+        assertTrue(diag.contains("audio queue wait"))
+        assertTrue(diag.contains("video queue wait"))
+        assertTrue(diag.contains("av sync"))
     }
 }

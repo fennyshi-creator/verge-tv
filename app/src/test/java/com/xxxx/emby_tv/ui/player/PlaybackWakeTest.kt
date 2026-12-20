@@ -37,7 +37,7 @@ class PlaybackWakeTest {
         assertTrue(surface.contains("videoSurfaceKeep.attach(surface)"))
         assertTrue(player.contains("videoSurfaceKeep.detach()"))
         assertTrue(player.contains("onRelease"))
-        assertFalse(player.contains("FsPassthroughLog"))
+        assertTrue(player.contains("PlaybackDiag.start"))
     }
 
     private fun projectFile(relative: String): File {
