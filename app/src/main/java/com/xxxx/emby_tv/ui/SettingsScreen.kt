@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.xxxx.emby_tv.R
+import com.xxxx.emby_tv.data.remote.ClientLogUploader
+import com.xxxx.emby_tv.data.remote.ClientLogUploadResult
 import com.xxxx.emby_tv.data.local.PreferencesManager
 import com.xxxx.emby_tv.data.local.SubtitleStyle
 import com.xxxx.emby_tv.data.repository.EmbyRepository
@@ -91,6 +93,8 @@ fun SettingsScreen(
     var updateStatus by remember { mutableStateOf("") }
     var checkingUpdate by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
+    var uploadingLog by remember { mutableStateOf(false) }
+    var uploadStatus by remember { mutableStateOf("") }
     var logoutEpoch by remember { mutableIntStateOf(0) }
     val server = repository.serverUrl.orEmpty().ifBlank { repository.savedServerUrl.orEmpty() }
     val accountName = repository.savedUsername
@@ -240,6 +244,28 @@ fun SettingsScreen(
                     SettingLine("退出登录", "", lineFocus[LINE_LOGOUT]) {
                         restoreLine = LINE_LOGOUT
                         confirmLogout = true
+                    }
+                    SettingLine("上传播放日志", if (uploadingLog) "正在上传" else "") {
+                        if (uploadingLog) return@SettingLine
+                        uploadingLog = true
+                        uploadStatus = ""
+                        ClientLogUploader.uploadCurrentAsync(context) { result ->
+                            uploadingLog = false
+                            uploadStatus = when (result) {
+                                ClientLogUploadResult.UPLOADED -> "已上传"
+                                ClientLogUploadResult.NEED_LOGIN -> "请先登录"
+                                ClientLogUploadResult.NO_LOG -> "暂无播放日志"
+                                ClientLogUploadResult.FAILED -> "上传失败，请检查网络或登录状态"
+                            }
+                        }
+                    }
+                    if (uploadStatus.isNotBlank()) {
+                        HomeText(
+                            uploadStatus,
+                            16.sp,
+                            Color.White,
+                            modifier = Modifier.padding(top = 8.dp, start = 12.dp),
+                        )
                     }
                 }
                 "代理" -> {

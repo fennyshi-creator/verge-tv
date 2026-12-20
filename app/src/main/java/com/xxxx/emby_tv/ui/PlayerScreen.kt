@@ -703,6 +703,10 @@ fun PlayerScreen(
     }
 
     val player = remember { FsPlayback(context.applicationContext) }
+    DisposableEffect(player) {
+        com.xxxx.emby_tv.ui.player.PlaybackDiag.start(player)
+        onDispose { com.xxxx.emby_tv.ui.player.PlaybackDiag.stop() }
+    }
 
     fun safeReportMs(
         rawMs: Long,
@@ -965,6 +969,49 @@ fun PlayerScreen(
         player.downmixStereo = output.downmixStereo
         player.passthroughRequested = !decodeAudio
         player.aacAc3 = output.aacAc3
+        player.sourceCodec = audioTracks.firstOrNull { it.index == selectedAudioIndex }?.codec.orEmpty()
+        player.sourceChannels = audioTracks.firstOrNull { it.index == selectedAudioIndex }?.channels ?: 0
+        val sourceTag = com.xxxx.emby_tv.ui.player.HdrOutputPlan.openSource(
+            video?.videoRange,
+            video?.videoRangeType,
+            video?.colorTransfer,
+            video?.codec,
+        )
+        val hdrReason = when {
+            choice.windowSurface && !vendorGles -> "hdr-display"
+            sourceTag == "unknown" -> "open-unknown"
+            !sourceHdr -> "sdr-source"
+            hdrToSdr -> "hdr-to-sdr"
+            vendorGles -> "vendor-gles"
+            !sourcePq -> "hlg"
+            else -> displayVerdict.reason
+        }
+        com.debugly.fsplayer.audio.FsPassthroughLog.note(
+            com.xxxx.emby_tv.ui.player.DisplayHdr.decisionLine(display, displayVerdict)
+        )
+        com.debugly.fsplayer.audio.FsPassthroughLog.note(
+            com.xxxx.emby_tv.ui.player.HdrOutputPlan.planLine(
+                choice,
+                hdrReason,
+                sourceTag,
+                displayVerdict.reason,
+            )
+        )
+        com.debugly.fsplayer.audio.FsPassthroughLog.note(
+            com.xxxx.emby_tv.data.remote.ClientLogText.redact(
+                "audio-plan input codec=${audioTracks.firstOrNull { it.index == selectedAudioIndex }?.codec} " +
+                    "channels=${audioTracks.firstOrNull { it.index == selectedAudioIndex }?.channels} " +
+                    "compat=${decoderPreference == com.xxxx.emby_tv.ui.player.AudioPolicy.FFMPEG} " +
+                    "passthroughSwitch=${if (decodeAudio) "off" else "auto"} " +
+                    "passthrough=${output.passthrough} aacAc3=${output.aacAc3} " +
+                    "downmix=${if (output.downmixStereo) "stereo" else "source"} " +
+                    "aacMode=$aacAc3Mode routeType=${routeSnapshot.type} " +
+                    "allowBitstream=$routeAllowsBitstream " +
+                    "hdrMode=${choice.mode} map=${choice.mapHdrToSdr} window=${choice.windowSurface} " +
+                    "vulkanHdr=${choice.vulkanHdr} software=${choice.softwareVideo} decoder=$decoderPreference " +
+                    "model=${android.os.Build.MODEL}"
+            )
+        )
     }
     // 当前播放器实例是否出现过音频输出错误（播放器重建时自动重置）
     var currentPlayerAudioError by remember { mutableStateOf(false) }
@@ -992,6 +1039,12 @@ fun PlayerScreen(
     }
 
     var isBuffering by remember { mutableStateOf(true) } // Start true assuming we wait for load
+    LaunchedEffect(isBuffering) {
+        com.xxxx.emby_tv.ui.player.PlaybackDiag.setUiBuffering(isBuffering)
+    }
+    LaunchedEffect(userPaused) {
+        com.xxxx.emby_tv.ui.player.PlaybackDiag.setUserPaused(userPaused)
+    }
     var engineFailure by remember { mutableStateOf<String?>(null) }
     var downloadSpeed by remember { mutableStateOf(0L) }
     var lastSpeedUpdate by remember { mutableStateOf(0L) }
@@ -1628,6 +1681,7 @@ fun PlayerScreen(
                     retries++
                     val pos = player.currentPosition
                     Log.w("PlayerScreen", "seek produced no picture at $pos, reopening once")
+                    com.xxxx.emby_tv.ui.player.PlaybackDiag.note("stall-reopen seek pos_ms=$pos")
                     player.clearSeekPictureWait()
                     player.reopen(pos)
                     stillSince = now
@@ -1669,6 +1723,7 @@ fun PlayerScreen(
             ) {
                 retries++
                 Log.w("PlayerScreen", "playback stalled at $pos, reopening once")
+                com.xxxx.emby_tv.ui.player.PlaybackDiag.note("stall-reopen pos_ms=$pos frames=${player.displayedFrameCount()}")
                 player.reopen(pos)
                 stillSince = now
             }
@@ -1965,12 +2020,14 @@ fun PlayerScreen(
 
     fun pauseFromRemote() {
         userPaused = true
+        com.xxxx.emby_tv.ui.player.PlaybackDiag.setUserPaused(true)
         player.pause()
         showChrome(resumed = false)
     }
 
     fun resumeFromRemote() {
         userPaused = false
+        com.xxxx.emby_tv.ui.player.PlaybackDiag.setUserPaused(false)
         player.play()
         showChrome(resumed = true)
     }

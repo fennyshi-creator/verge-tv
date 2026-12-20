@@ -2,6 +2,7 @@ package com.debugly.fsplayer.audio;
 
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioTimestamp;
 import android.media.AudioTrack;
 import android.os.Build;
 import android.util.Log;
@@ -29,8 +30,71 @@ public final class FsEncodedAudioTrack {
     public static final int IEC_BUFFER_BYTES = IEC_BURST_BYTES * 4;
 
     private static short[] burstShorts;
+    private static volatile AudioTrack liveTrack;
 
     private FsEncodedAudioTrack() {
+    }
+
+    /** Snapshot of the encoded track. Read-only; does not pause, flush, or write. */
+    public static final class LiveSample {
+        public final int playState;
+        public final int head;
+        public final int underrun;
+        public final String line;
+
+        LiveSample(int playState, int head, int underrun, String line) {
+            this.playState = playState;
+            this.head = head;
+            this.underrun = underrun;
+            this.line = line;
+        }
+    }
+
+    public static LiveSample liveSample() {
+        AudioTrack track = liveTrack;
+        if (track == null) {
+            return new LiveSample(Integer.MIN_VALUE, Integer.MIN_VALUE, -1, "track=none");
+        }
+        try {
+            int playState = track.getPlayState();
+            int head = track.getPlaybackHeadPosition();
+            int underrun = -1;
+            if (Build.VERSION.SDK_INT >= 24) {
+                underrun = track.getUnderrunCount();
+            }
+            int encoding = 0;
+            int rate = 0;
+            try {
+                encoding = track.getFormat().getEncoding();
+                rate = track.getSampleRate();
+            } catch (Throwable ignored) {
+            }
+            long tsFrame = -1L;
+            long tsNano = -1L;
+            int tsValid = 0;
+            try {
+                AudioTimestamp stamp = new AudioTimestamp();
+                if (track.getTimestamp(stamp)) {
+                    tsValid = 1;
+                    tsFrame = stamp.framePosition;
+                    tsNano = stamp.nanoTime;
+                }
+            } catch (Throwable ignored) {
+            }
+            String line = "audiotrack clock play_state=" + playState
+                    + " head=" + head
+                    + " underrun=" + underrun
+                    + " encoding=" + encoding
+                    + " rate=" + rate
+                    + " ts_valid=" + tsValid
+                    + " ts_frame=" + tsFrame
+                    + " ts_nano=" + tsNano
+                    + " accepted_bytes=-1";
+            return new LiveSample(playState, head, underrun, line);
+        } catch (Throwable error) {
+            return new LiveSample(Integer.MIN_VALUE, Integer.MIN_VALUE, -1,
+                    "track=unreadable " + failureDetail(error));
+        }
     }
 
     /** Round up to a whole number of 24576-byte bursts, at least four. */
@@ -56,7 +120,14 @@ public final class FsEncodedAudioTrack {
                 .asShortBuffer()
                 .get(burstShorts, 0, samples);
         try {
-            return track.write(burstShorts, 0, samples);
+            long started = System.nanoTime();
+            int written = track.write(burstShorts, 0, samples);
+            long blockedMs = (System.nanoTime() - started) / 1_000_000L;
+            if (blockedMs >= 20L) {
+                FsPassthroughLog.note("audio write blocked ms=" + blockedMs
+                        + " samples=" + samples + " written=" + written);
+            }
+            return written;
         } catch (Throwable error) {
             Log.w(TAG, "short write failed", error);
             return -1;
@@ -147,6 +218,7 @@ public final class FsEncodedAudioTrack {
             FsPassthroughLog.note("audio open encoding=" + encoding
                     + " rate=" + sampleRate + " mask=0x" + Integer.toHexString(channelMask)
                     + " buffer=" + buffer + " ok");
+            liveTrack = track;
             return track;
         } catch (Throwable error) {
             Log.w(TAG, "AudioTrack.Builder failed encoding=" + encoding, error);

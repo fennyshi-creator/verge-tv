@@ -4,12 +4,15 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.os.Build
 import android.view.Surface
+import com.debugly.fsplayer.audio.FsPassthroughLog
 import com.debugly.fsplayer.player.FSPlayer
 import com.debugly.fsplayer.player.FSSubtitlePreference
 import com.debugly.fsplayer.player.IMediaPlayer
 import com.debugly.fsplayer.player.misc.FSTrackInfo
 import com.debugly.fsplayer.player.misc.ITrackInfo
+import com.xxxx.emby_tv.data.remote.ClientLogText
 import com.xxxx.emby_tv.data.remote.HttpClient
 import okhttp3.Request
 import java.io.File
@@ -71,6 +74,8 @@ class FsPlayback(private val appContext: Context) {
         Thread(runnable, ENGINE_THREAD).apply { isDaemon = true }
     }
     @Volatile private var engine: FSPlayer? = null
+    @Volatile var sourceCodec: String = ""
+    @Volatile var sourceChannels: Int = 0
     @Volatile private var surface: Surface? = null
     @Volatile private var released = false
     @Volatile private var seekInFlight = false
@@ -215,6 +220,7 @@ class FsPlayback(private val appContext: Context) {
         onEngine {
             val wait = awaitPreviousAudio()
             if (!wait.idle) {
+                noteEngine("audio release still busy after ${wait.waitedMs}ms; refusing overlapping open")
                 dispatchError("${AUDIO_RELEASE}: previous output still closing waitedMs=${wait.waitedMs}")
                 return@onEngine
             }
@@ -237,6 +243,11 @@ class FsPlayback(private val appContext: Context) {
         this.playbackSpeed = speed
         this.jocHint = joc && !downmixStereo
         this.passthroughEnabled = passthrough && speed == 1f && !downmixStereo
+        noteEngine(
+            "playback-open startMs=$startMs softwareVideo=$preferSoftwareVideo passthrough=${this.passthroughEnabled} " +
+                "aacAc3=$aacAc3 codec=$sourceCodec channels=$sourceChannels " +
+                deviceSnapshot(),
+        )
         swapEngine()
     }
 
@@ -251,6 +262,7 @@ class FsPlayback(private val appContext: Context) {
     /** Reopen the current item after playback stops advancing. */
     fun reopen(atMs: Long) {
         val current = url ?: return
+        noteEngine("stall-reopen pos_ms=$atMs")
         open(current, headers, atMs, passthroughEnabled, jocHint, playbackSpeed)
     }
 
@@ -282,6 +294,7 @@ class FsPlayback(private val appContext: Context) {
     fun forcePcm(resumeMs: Long) {
         val currentUrl = url ?: return
         passthroughRequested = false
+        FsPassthroughLog.note("audio format switch to pcm reason=player-reopen")
         open(currentUrl, headers, resumeMs, passthrough = false, joc = false)
     }
 
@@ -307,6 +320,7 @@ class FsPlayback(private val appContext: Context) {
 
     fun play() {
         playWhenReady = true
+        noteEngine("playback play pos_ms=$currentPosition")
         onEngine {
             if (released) return@onEngine
             try {
@@ -322,6 +336,7 @@ class FsPlayback(private val appContext: Context) {
 
     fun pause() {
         playWhenReady = false
+        noteEngine("playback pause pos_ms=$currentPosition")
         onEngine {
             try {
                 engine?.pause()
@@ -348,6 +363,7 @@ class FsPlayback(private val appContext: Context) {
         val target = positionMs.coerceAtLeast(0L)
         seekPictureBaseline = displayedFrameCount()
         seekPictureSince = System.currentTimeMillis()
+        noteEngine("playback seek target_ms=$target from_ms=$currentPosition")
         onEngine {
             if (released) return@onEngine
             seekInFlight = true
@@ -455,6 +471,39 @@ class FsPlayback(private val appContext: Context) {
         }
     }
 
+    fun audioCachedPackets(): Long = prop(FSPlayer.FFP_PROP_INT64_AUDIO_CACHED_PACKETS)
+
+    fun videoCachedPackets(): Long = prop(FSPlayer.FFP_PROP_INT64_VIDEO_CACHED_PACKETS)
+
+    fun audioCachedBytes(): Long = prop(FSPlayer.FFP_PROP_INT64_AUDIO_CACHED_BYTES)
+
+    fun videoCachedBytes(): Long = prop(FSPlayer.FFP_PROP_INT64_VIDEO_CACHED_BYTES)
+
+    fun avDelayMs(): Int = floatPropMs { it.getAVDelay() }
+
+    fun vmDiffMs(): Int = floatPropMs { it.getVMDiff() }
+
+    fun diagCodec(): String = sourceCodec
+
+    fun diagChannels(): Int = sourceChannels
+
+    private fun prop(id: Int): Long {
+        return try {
+            engine?.getPropertyLong(id, 0L) ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    private fun floatPropMs(read: (FSPlayer) -> Float): Int {
+        return try {
+            val value = engine?.let(read) ?: 0f
+            if (value.isNaN()) -1 else (value * 1000f).toInt()
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
     /**
      * Negative holds the picture back. Callers pass 0 on the PCM path.
      * Does not change how the bitstream is opened or packed.
@@ -514,10 +563,12 @@ class FsPlayback(private val appContext: Context) {
             FSPlayer()
         } catch (error: UnsatisfiedLinkError) {
             Log.e(TAG, "libfsplayer.so failed to load", error)
+            noteEngine("fatal engine-create stage=native-setup UnsatisfiedLinkError: ${error.stackTraceToString()}")
             dispatchError("${PlaybackErrorPolicy.ENGINE_CREATE}: ${error.message ?: "libfsplayer.so"}")
             return
         } catch (error: Error) {
             Log.e(TAG, "engine create failed", error)
+            noteEngine("fatal engine-create stage=native-setup ${error.javaClass.name}: ${error.stackTraceToString()}")
             dispatchError("${PlaybackErrorPolicy.ENGINE_CREATE}: ${error.message ?: error.javaClass.simpleName}")
             return
         }
@@ -551,6 +602,7 @@ class FsPlayback(private val appContext: Context) {
      */
     private fun detachNative(player: FSPlayer?): AudioReleaseWait {
         if (player == null) return AudioReleaseWait(idle = true, waitedMs = 0L)
+        noteEngine("audio release begin")
         AudioDeviceGate.begin {
             try {
                 player.setSurface(null)
@@ -562,11 +614,16 @@ class FsPlayback(private val appContext: Context) {
             } catch (error: Exception) {
                 Log.w(TAG, "release failed", error)
             }
+            noteEngine("audio release worker done")
         }
         val onMain = Looper.myLooper() == Looper.getMainLooper()
         if (!joinsNativeRelease(onMain))
             return AudioReleaseWait(idle = false, waitedMs = 0L)
         val wait = awaitPreviousAudio()
+        if (!wait.idle)
+            noteEngine("audio release still busy after ${wait.waitedMs}ms")
+        else
+            noteEngine("audio release done after ${wait.waitedMs}ms")
         return wait
     }
 
@@ -612,6 +669,10 @@ class FsPlayback(private val appContext: Context) {
         // Shader fallback only. Hardware HDR-to-SDR stays on MediaCodec and
         // the configure hook sends color-transfer-request.
         val videoHardware = if (mapHdrToSdr || preferSoftwareVideo) 0L else 1L
+        noteEngine(
+            "video-decoder mediacodec=$videoHardware hdrShader=$mapHdrToSdr software=$preferSoftwareVideo " +
+                "hdrWindow=$hdrWindowOutput vulkanHdr=$vulkanHdrOutput aacAc3=$aacAc3"
+        )
         player.setOption(
             FSPlayer.OPT_CATEGORY_PLAYER,
             "hdr-window-output",
@@ -898,7 +959,21 @@ class FsPlayback(private val appContext: Context) {
     private fun setState(state: Int) {
         if (playbackState == state) return
         playbackState = state
+        noteEngine(
+            "buffering ${if (state == STATE_BUFFERING) "start" else "end"} state=$state pos_ms=$currentPosition",
+        )
         dispatch { it.onPlaybackStateChanged(state) }
+    }
+
+    private fun deviceSnapshot(): String {
+        val abis = Build.SUPPORTED_ABIS.joinToString(",")
+        return "manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} abi=$abis " +
+            "hardware=${Build.HARDWARE} board=${Build.BOARD} sdk=${Build.VERSION.SDK_INT} " +
+            "release=${Build.VERSION.RELEASE} glesRoute=${VendorVideoRoute.current()}"
+    }
+
+    private fun noteEngine(line: String) {
+        FsPassthroughLog.note(ClientLogText.redact(line))
     }
 
     private fun dispatchPlaying(playing: Boolean) {
