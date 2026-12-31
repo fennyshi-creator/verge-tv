@@ -13,6 +13,28 @@ data class SeekPictureWait(
  */
 object StallReopen {
     const val WAIT_MS = 6_000L
+    /** Picture stuck while the audio clock still moves. Shorter than a reopen. */
+    const val PICTURE_HOLD_MS = 700L
+
+    /**
+     * Audio clock moved and the picture did not. Hold both in the existing
+     * pause path. This is not a reopen, and it does not run during seek,
+     * user pause, or an ordinary buffer wait.
+     */
+    fun pictureHold(
+        framesAdvanced: Boolean,
+        clockAdvanced: Boolean,
+        frozenLongEnough: Boolean,
+        playRequested: Boolean,
+        userPaused: Boolean,
+        seeking: Boolean,
+        buffering: Boolean,
+        hasPicture: Boolean,
+    ): Boolean {
+        if (!playRequested || userPaused || seeking || buffering || !hasPicture) return false
+        if (framesAdvanced || !clockAdvanced) return false
+        return frozenLongEnough
+    }
 
     fun shouldReopen(
         clockAdvanced: Boolean,

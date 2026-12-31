@@ -177,12 +177,20 @@ fun OfficialHome(
     val posterIndex = posterFocus.indices.map { cursor++ }
     fun indexOfId(items: List<BaseItemDto>): Int = items.indexOfFirst { it.id == restoreItemId }.coerceAtLeast(0)
     val posterRestore = posterRows.indexOfFirst { "latest-${it.id}" == restoreRowKey }
+    var stageFocus by remember { mutableIntStateOf(0) }
+    val restoreStage = when (restoreRowKey) {
+        "resume" -> continueIndex
+        "libraries" -> libraryIndex
+        "hero", "search", "favorites" -> 0
+        else -> if (posterRestore >= 0) posterIndex.getOrElse(posterRestore) { -1 } else -1
+    }
     val scroll = rememberScrollState()
     val stage = rememberStageScroll(scroll)
     val scope = rememberCoroutineScope()
     var heroBottomPx by remember { mutableIntStateOf(0) }
     var stillClearPx by remember { mutableIntStateOf(0) }
     fun focusRow(requester: FocusRequester, index: Int, pin: Boolean, clearStill: Boolean = false) {
+        stageFocus = index
         when {
             pin || index <= 0 -> stage.dock(0)
             clearStill -> stage.dockAtLeast(index, stillClearPx)
@@ -236,6 +244,7 @@ fun OfficialHome(
                     else -> homeTabFocus
                 }
         }
+        stageFocus = rowIndex
         if (rowIndex > 0 && restoreRowKey != null && restoreRowKey != "search" && restoreRowKey != "favorites" && restoreRowKey != "hero") {
             stage.jump(rowIndex)
             withFrameNanos { }
@@ -384,6 +393,9 @@ fun OfficialHome(
                     )
                 }
                 if (showContinue) {
+                    if (!HomeComposeWindow.shows(continueIndex, stageFocus, restoreStage)) {
+                        Spacer(Modifier.fillMaxWidth().height(HomeStyle.continueHeight + 48.dp))
+                    } else {
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -419,7 +431,10 @@ fun OfficialHome(
                                 onResume(item)
                             },
                             onMenu = onSettings,
-                            onFocused = { focusRow(continueFocus, continueIndex, pin = false) },
+                            onFocused = {
+                                stageFocus = continueIndex
+                                focusRow(continueFocus, continueIndex, pin = false)
+                            },
                             onFocusedIndex = { washUrl = thumbUrl(serverUrl, resumeItems[it]) },
                             onExitUp = {
                                 if (heroItem != null) focusRow(heroFocus, 0, pin = true)
@@ -441,7 +456,11 @@ fun OfficialHome(
                 }
                     }
                 }
+                }
                 if (libraries.isNotEmpty()) {
+                    if (!HomeComposeWindow.shows(libraryIndex, stageFocus, restoreStage)) {
+                        Spacer(Modifier.fillMaxWidth().height(HomeStyle.libraryHeight + 48.dp))
+                    } else {
                     Column(Modifier.fillMaxWidth().stageAnchor(libraryIndex)) {
                         StageTitle(stringResource(R.string.home_libraries), libraryIndex, stage, scroll)
                         TvLeadingRow(
@@ -460,7 +479,10 @@ fun OfficialHome(
                                 onOpenLibrary(item)
                             },
                             onMenu = onSettings,
-                            onFocused = { focusRow(libraryFocus, libraryIndex, pin = false, clearStill = true) },
+                            onFocused = {
+                                stageFocus = libraryIndex
+                                focusRow(libraryFocus, libraryIndex, pin = false, clearStill = true)
+                            },
                             onFocusedIndex = { washUrl = primaryUrl(serverUrl, libraries[it]) },
                             onExitUp = {
                                 if (continueIndex >= 0) focusRow(continueFocus, continueIndex, pin = false)
@@ -477,8 +499,12 @@ fun OfficialHome(
                             LibraryCollage(library, serverUrl)
                         }
                     }
+                    }
                 }
                 posterRows.forEachIndexed { index, library ->
+                    if (!HomeComposeWindow.shows(posterIndex[index], stageFocus, restoreStage)) {
+                        Spacer(Modifier.fillMaxWidth().height(posterCardHeight + 48.dp))
+                    } else {
                     Column(Modifier.fillMaxWidth().stageAnchor(posterIndex[index])) {
                         StageTitle(library.name.orEmpty(), posterIndex[index], stage, scroll)
                         TvLeadingRow(
@@ -504,7 +530,10 @@ fun OfficialHome(
                                 onOpenItem(item)
                             },
                             onMenu = onSettings,
-                            onFocused = { focusRow(posterFocus[index], posterIndex[index], pin = false, clearStill = true) },
+                            onFocused = {
+                                stageFocus = posterIndex[index]
+                                focusRow(posterFocus[index], posterIndex[index], pin = false, clearStill = true)
+                            },
                             onFocusedIndex = { itemIndex ->
                                 library.latestItems.orEmpty().getOrNull(itemIndex)?.let { washUrl = primaryUrl(serverUrl, it) }
                             },
@@ -546,6 +575,7 @@ fun OfficialHome(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
+                    }
                     }
                 }
                 if (resumeItems.isEmpty() && libraries.isEmpty()) {

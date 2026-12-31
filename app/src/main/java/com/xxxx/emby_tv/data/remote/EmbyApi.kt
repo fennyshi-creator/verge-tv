@@ -671,18 +671,28 @@ object EmbyApi {
         userId: String
     ): List<BaseItemDto> {
         val views = getViews(context, serverUrl, apiKey, deviceId, userId)
-        return views.map { view ->
-            val id = view.id ?: ""
-            val types = com.xxxx.emby_tv.util.EmbyPresentation.latestIncludeTypes(view)
-            if (id.isNotEmpty() && !types.isNullOrBlank()) {
-                val items = getLatestItemsByViews(
-                    context, serverUrl, apiKey, deviceId, userId, id, types,
-                )
-                view.copy(latestItems = items)
-            } else {
-                view
-            }
+        return coroutineScope {
+            views.map { view ->
+                async { fillLatestItems(context, serverUrl, apiKey, deviceId, userId, view) }
+            }.awaitAll()
         }
+    }
+
+    suspend fun fillLatestItems(
+        context: Context,
+        serverUrl: String,
+        apiKey: String,
+        deviceId: String,
+        userId: String,
+        view: BaseItemDto,
+    ): BaseItemDto {
+        val id = view.id ?: ""
+        val types = com.xxxx.emby_tv.util.EmbyPresentation.latestIncludeTypes(view)
+        if (id.isEmpty() || types.isNullOrBlank()) return view
+        val items = getLatestItemsByViews(
+            context, serverUrl, apiKey, deviceId, userId, id, types,
+        )
+        return view.copy(latestItems = items)
     }
 
     // ==================== 详情与剧集 ====================

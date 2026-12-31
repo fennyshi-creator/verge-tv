@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -38,6 +39,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import com.xxxx.emby_tv.R
@@ -62,13 +65,24 @@ fun ResumeDeletePrompt(
         animationSpec = tween(durationMillis = 180),
         label = "resume-delete-selection",
     )
+    Dialog(
+        onDismissRequest = { if (!busy) onCancel() },
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
     BackHandler {
         if (!busy) onCancel()
     }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.38f)),
+            .background(Color.Black.copy(alpha = 0.38f))
+            .onPreviewKeyEvent { event ->
+                event.key == Key.DirectionUp || event.key == Key.DirectionDown
+            },
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -129,10 +143,8 @@ fun ResumeDeletePrompt(
         }
     }
     LaunchedEffect(Unit) {
-        try {
-            cancelFocus.requestFocus()
-        } catch (_: Exception) {
-        }
+        requestFocusUntilHeld(cancelFocus)
+    }
     }
 }
 
@@ -154,7 +166,15 @@ private fun ResumeChoice(
             .height(SLOT_HEIGHT)
             .focusRequester(requester)
             .focusProperties {
-                if (otherIsRight) right = other else left = other
+                up = FocusRequester.Cancel
+                down = FocusRequester.Cancel
+                if (otherIsRight) {
+                    left = FocusRequester.Cancel
+                    right = other
+                } else {
+                    left = other
+                    right = FocusRequester.Cancel
+                }
             }
             .onFocusChanged { if (it.isFocused) onFocus() }
             .onPreviewKeyEvent { event ->

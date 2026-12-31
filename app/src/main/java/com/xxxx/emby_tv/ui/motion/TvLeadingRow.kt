@@ -143,11 +143,6 @@ fun TvLeadingRow(
         val stridePx = with(density) { stride.roundToPx() }
         val slideSpec: androidx.compose.animation.core.FiniteAnimationSpec<Dp> =
             if (repeating) Motion.repeatStep() else Motion.row()
-        val slide by animateDpAsState(
-            with(density) { LeadingPeek.slide(windowStart, insetPx, stridePx).toDp() },
-            slideSpec,
-            label = "leading-slot-slide",
-        )
         val shape = RoundedCornerShape(corner)
         val focusedIndex = (windowStart + slot).coerceIn(0, total - 1)
         val prefetchContext = LocalContext.current
@@ -259,13 +254,23 @@ fun TvLeadingRow(
                     .clipToBounds()
                     .padding(top = headroom),
             ) {
+                val composeFrom = (windowStart - 1).coerceAtLeast(0)
+                val composeUntil = (windowStart + fullSlots + 2).coerceAtMost(items.size)
+                val windowSlide by animateDpAsState(
+                    with(density) {
+                        LeadingPeek.slide(windowStart - composeFrom, insetPx, stridePx).toDp()
+                    },
+                    slideSpec,
+                    label = "leading-window-slide",
+                )
                 Row(
                     modifier = Modifier
                         .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                        .offset(x = slide),
+                        .offset(x = windowSlide),
                     horizontalArrangement = Arrangement.spacedBy(HomeStyle.rowGap),
                 ) {
                     items.forEachIndexed { index, item ->
+                        if (index < composeFrom || index >= composeUntil) return@forEachIndexed
                         val active = (rowFocused || forceFocused) && index == focusedIndex
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             FocusCard(
@@ -284,7 +289,7 @@ fun TvLeadingRow(
                             caption(item)
                         }
                     }
-                    if (trailing != null) {
+                    if (trailing != null && composeUntil >= items.size) {
                         val active = (rowFocused || forceFocused) && focusedIndex == items.size
                         FocusCard(
                             modifier = Modifier

@@ -73,6 +73,8 @@ class FsPlayback(private val appContext: Context) {
     @Volatile private var engine: FSPlayer? = null
     @Volatile private var surface: Surface? = null
     @Volatile private var released = false
+    @Volatile private var outputReleased = false
+    @Volatile private var pictureHold = false
     @Volatile private var seekInFlight = false
     @Volatile private var seekPictureSince = 0L
     @Volatile private var seekPictureBaseline = -1L
@@ -212,6 +214,9 @@ class FsPlayback(private val appContext: Context) {
         speed: Float = playbackSpeed,
     ) {
         if (released) return
+        ActivePlayback.claim(this)
+        pictureHold = false
+        outputReleased = false
         onEngine {
             val wait = awaitPreviousAudio()
             if (!wait.idle) {
@@ -219,6 +224,64 @@ class FsPlayback(private val appContext: Context) {
                 return@onEngine
             }
             openOnEngine(url, headers, startMs, passthrough, joc, speed)
+        }
+    }
+
+    /**
+     * Drop the native engine and its audio, and keep this wrapper so the
+     * same screen can open again at the saved position. The join stays on
+     * the engine thread. Seek does not call this.
+     */
+    fun releaseOutput() {
+        if (released) return
+        pictureHold = false
+        outputReleased = true
+        playWhenReady = false
+        onEngine {
+            val current = engine
+            engine = null
+            detachNative(current)
+            setState(STATE_IDLE)
+            dispatchPlaying(false)
+        }
+    }
+
+    val holdingPicture: Boolean get() = pictureHold
+
+    /**
+     * Picture stopped while audio kept going. Pause through the same engine
+     * pause that buffering uses, and show the existing wait. Not a user pause
+     * and not a seek.
+     */
+    fun holdPicture() {
+        if (released || outputReleased || pictureHold || seekInFlight) return
+        pictureHold = true
+        onEngine {
+            if (released || engine == null) return@onEngine
+            try {
+                engine?.pause()
+            } catch (error: Exception) {
+                Log.w(TAG, "picture hold failed", error)
+            }
+            setState(STATE_BUFFERING)
+            dispatchPlaying(false)
+        }
+    }
+
+    fun releasePictureHold() {
+        if (!pictureHold) return
+        pictureHold = false
+        onEngine {
+            if (released || engine == null) return@onEngine
+            if (playWhenReady) {
+                try {
+                    engine?.start()
+                } catch (error: Exception) {
+                    Log.w(TAG, "picture hold resume failed", error)
+                }
+            }
+            setState(STATE_READY)
+            dispatchPlaying(playWhenReady && engine?.isPlaying == true)
         }
     }
 
@@ -307,6 +370,7 @@ class FsPlayback(private val appContext: Context) {
 
     fun play() {
         playWhenReady = true
+        pictureHold = false
         onEngine {
             if (released) return@onEngine
             try {
@@ -322,6 +386,7 @@ class FsPlayback(private val appContext: Context) {
 
     fun pause() {
         playWhenReady = false
+        pictureHold = false
         onEngine {
             try {
                 engine?.pause()
@@ -346,6 +411,7 @@ class FsPlayback(private val appContext: Context) {
 
     fun seekTo(positionMs: Long) {
         val target = positionMs.coerceAtLeast(0L)
+        pictureHold = false
         seekPictureBaseline = displayedFrameCount()
         seekPictureSince = System.currentTimeMillis()
         onEngine {
@@ -481,6 +547,8 @@ class FsPlayback(private val appContext: Context) {
         synchronized(gate) {
             if (released) return
             released = true
+            pictureHold = false
+            ActivePlayback.drop(this)
             try {
                 commands.execute { detachAndStop() }
             } catch (error: RejectedExecutionException) {
@@ -742,8 +810,10 @@ class FsPlayback(private val appContext: Context) {
                     IMediaPlayer.MEDIA_INFO_BUFFERING_START -> setState(STATE_BUFFERING)
                     IMediaPlayer.MEDIA_INFO_BUFFERING_END -> {
                         seekInFlight = false
-                        setState(STATE_READY)
-                        dispatchPlaying(player.isPlaying)
+                        if (!pictureHold) {
+                            setState(STATE_READY)
+                            dispatchPlaying(player.isPlaying)
+                        }
                     }
                     IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> {
                         seekInFlight = false

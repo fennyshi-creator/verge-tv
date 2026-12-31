@@ -113,6 +113,29 @@ class EmbyRepository private constructor(private val context: Context) {
         )
     }
 
+    suspend fun getHomeViews(): List<BaseItemDto> {
+        requireLoggedIn()
+        return EmbyApi.getViews(
+            context,
+            session.serverUrl!!,
+            session.apiKey!!,
+            session.deviceId,
+            session.userId!!,
+        )
+    }
+
+    suspend fun fillLatestItems(view: BaseItemDto): BaseItemDto {
+        requireLoggedIn()
+        return EmbyApi.fillLatestItems(
+            context,
+            session.serverUrl!!,
+            session.apiKey!!,
+            session.deviceId,
+            session.userId!!,
+            view,
+        )
+    }
+
     /**
      * 获取媒体库列表（支持分页）
      * 
