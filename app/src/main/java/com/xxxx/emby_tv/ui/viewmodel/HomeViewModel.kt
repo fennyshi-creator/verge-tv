@@ -15,8 +15,6 @@ import com.xxxx.emby_tv.util.HomeLaunch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * 首页 ViewModel
@@ -76,15 +74,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
         HomeLaunch.start(
             viewModelScope,
-            loadContent = { loadHomeContent() },
+            loadContent = { loadHomeContent(refreshLatest = visit != CollectionRefresh.Visit.Return || libraryLatestItems == null) },
             warmCollections = warm,
         )
     }
 
-    private suspend fun loadHomeContent() {
+    private suspend fun loadHomeContent(refreshLatest: Boolean) {
         isLoading = true
         errorMessage = null
-        val keepExisting = libraryLatestItems != null
 
         try {
             coroutineScope {
@@ -92,49 +89,24 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     try { repository.getResumeItems() }
                     catch (e: Exception) { errorMessage = e.message; emptyList() }
                 }
-                val views = try {
-                    repository.getHomeViews()
-                } catch (e: Exception) {
-                    errorMessage = e.message
-                    emptyList()
-                }
-                if (!keepExisting) {
-                    libraryLatestItems = views
+                if (refreshLatest) {
+                    val latestDeferred = async {
+                        try { repository.getLatestItems() }
+                        catch (e: Exception) { errorMessage = e.message; emptyList() }
+                    }
+                    resumeItems = resumeDeferred.await()
+                    libraryLatestItems = latestDeferred.await()
                 } else {
-                    val previous = libraryLatestItems.orEmpty().associateBy { it.id }
-                    libraryLatestItems = views.map { view ->
-                        val old = previous[view.id]
-                        if (old?.latestItems != null) view.copy(latestItems = old.latestItems) else view
-                    }
+                    // Returning to home, including from playback: keep the latest
+                    // rows already on screen. Only continue-watching is fetched again.
+                    resumeItems = resumeDeferred.await()
                 }
-                val shown = if (keepExisting) libraryLatestItems.orEmpty() else views
-                val latestLock = Mutex()
-                shown.map { view ->
-                    async {
-                        val filled = try {
-                            repository.fillLatestItems(view)
-                        } catch (e: Exception) {
-                            errorMessage = e.message
-                            view
-                        }
-                        latestLock.withLock {
-                            val current = libraryLatestItems.orEmpty()
-                            val index = current.indexOfFirst { it.id == filled.id }
-                            libraryLatestItems = if (index >= 0) {
-                                current.toMutableList().also { it[index] = filled }
-                            } else {
-                                current + filled
-                            }
-                        }
-                    }
-                }.forEach { it.await() }
-                resumeItems = resumeDeferred.await()
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             if (errorMessage == null) errorMessage = e.message
-            if (!keepExisting) {
+            if (refreshLatest) {
                 resumeItems = emptyList()
                 libraryLatestItems = emptyList()
             }

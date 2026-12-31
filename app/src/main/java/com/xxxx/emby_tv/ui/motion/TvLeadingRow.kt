@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -144,6 +143,11 @@ fun TvLeadingRow(
         val stridePx = with(density) { stride.roundToPx() }
         val slideSpec: androidx.compose.animation.core.FiniteAnimationSpec<Dp> =
             if (repeating) Motion.repeatStep() else Motion.row()
+        val slide by animateDpAsState(
+            with(density) { LeadingPeek.slide(windowStart, insetPx, stridePx).toDp() },
+            slideSpec,
+            label = "leading-slot-slide",
+        )
         val shape = RoundedCornerShape(corner)
         val focusedIndex = (windowStart + slot).coerceIn(0, total - 1)
         val prefetchContext = LocalContext.current
@@ -255,31 +259,13 @@ fun TvLeadingRow(
                     .clipToBounds()
                     .padding(top = headroom),
             ) {
-                val composeFrom = (windowStart - 1).coerceAtLeast(0)
-                val composeUntil = (windowStart + fullSlots + 2).coerceAtMost(items.size)
-                // Keep the original slide. Dropped leading cards are replaced by
-                // a spacer of the same width, so the focused poster does not jump
-                // when the composed range changes.
-                val windowSlide by animateDpAsState(
-                    with(density) {
-                        LeadingPeek.slide(windowStart, insetPx, stridePx).toDp()
-                    },
-                    slideSpec,
-                    label = "leading-window-slide",
-                )
                 Row(
                     modifier = Modifier
                         .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                        .offset(x = windowSlide),
+                        .offset(x = slide),
                     horizontalArrangement = Arrangement.spacedBy(HomeStyle.rowGap),
                 ) {
-                    if (composeFrom > 0) {
-                        Spacer(
-                            Modifier.width(cardWidth * composeFrom + HomeStyle.rowGap * (composeFrom - 1)),
-                        )
-                    }
                     items.forEachIndexed { index, item ->
-                        if (index < composeFrom || index >= composeUntil) return@forEachIndexed
                         val active = (rowFocused || forceFocused) && index == focusedIndex
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             FocusCard(
@@ -298,7 +284,7 @@ fun TvLeadingRow(
                             caption(item)
                         }
                     }
-                    if (trailing != null && composeUntil >= items.size) {
+                    if (trailing != null) {
                         val active = (rowFocused || forceFocused) && focusedIndex == items.size
                         FocusCard(
                             modifier = Modifier
