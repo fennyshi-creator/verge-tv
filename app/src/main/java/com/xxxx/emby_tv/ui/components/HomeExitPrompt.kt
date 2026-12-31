@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -57,19 +58,26 @@ object ExitKey {
     }
 }
 
-/** Ask for the first choice until it sticks. A failed request is tried again. */
-suspend fun requestFocusUntilHeld(requester: FocusRequester, attempts: Int = 12): Boolean {
+/**
+ * Compose 1.10 `FocusRequester.requestFocus()` returns Unit. A call that does
+ * not throw is not proof that focus moved. Retry until [held] says the button
+ * actually has focus.
+ */
+suspend fun requestFocusUntilHeld(
+    requester: FocusRequester,
+    held: () -> Boolean,
+    attempts: Int = 12,
+): Boolean {
     repeat(attempts) {
-        val held = try {
+        if (held()) return true
+        try {
             requester.requestFocus()
-            true
         } catch (_: Exception) {
-            false
         }
-        if (held) return true
         withFrameNanos { }
+        if (held()) return true
     }
-    return false
+    return held()
 }
 
 /**
@@ -84,6 +92,7 @@ fun HomeExitPrompt(onContinue: () -> Unit) {
     val continueFocus = remember { FocusRequester() }
     val exitFocus = remember { FocusRequester() }
     var slot by remember { mutableIntStateOf(0) }
+    var continueHeld by remember { mutableStateOf(false) }
     val slide by animateDpAsState(
         targetValue = if (slot == 0) 0.dp else SLOT_WIDTH + SLOT_GAP,
         animationSpec = tween(durationMillis = 180),
@@ -136,7 +145,10 @@ fun HomeExitPrompt(onContinue: () -> Unit) {
                             requester = continueFocus,
                             other = exitFocus,
                             otherIsRight = true,
-                            onFocus = { slot = 0 },
+                            onFocus = {
+                                slot = 0
+                                continueHeld = true
+                            },
                             onClick = onContinue,
                         )
                         ExitChoice(
@@ -157,7 +169,7 @@ fun HomeExitPrompt(onContinue: () -> Unit) {
                 continueFocus.requestFocus()
             } catch (_: Exception) {
             }
-            requestFocusUntilHeld(continueFocus)
+            requestFocusUntilHeld(continueFocus, held = { continueHeld })
         }
     }
 }

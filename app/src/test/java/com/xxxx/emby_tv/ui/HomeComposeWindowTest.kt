@@ -26,6 +26,13 @@ class HomeComposeWindowTest {
         assertTrue(text.contains("Dialog("))
         assertTrue(text.contains("FocusRequester.Cancel"))
         assertTrue(text.contains("requestFocusUntilHeld"))
+        assertTrue(text.contains("held = { continueHeld }"))
+        val leading = File("app/src/main/java/com/xxxx/emby_tv/ui/motion/TvLeadingRow.kt")
+            .takeIf { it.isFile }
+            ?: File("../app/src/main/java/com/xxxx/emby_tv/ui/motion/TvLeadingRow.kt")
+        val leadingText = leading.readText()
+        assertTrue(leadingText.contains("LeadingPeek.slide(windowStart, insetPx, stridePx)"))
+        assertTrue(leadingText.contains("cardWidth * composeFrom"))
         assertTrue(text.contains("continueFocus.requestFocus()"))
         val delete = File("app/src/main/java/com/xxxx/emby_tv/ui/components/ResumeDeletePrompt.kt")
             .takeIf { it.isFile }

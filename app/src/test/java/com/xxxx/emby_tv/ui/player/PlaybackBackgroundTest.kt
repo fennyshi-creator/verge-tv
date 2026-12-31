@@ -61,5 +61,7 @@ class PlaybackBackgroundTest {
                 retriesRemaining = true,
             ),
         )
+        assertFalse(StallReopen.pictureHoldCanResume(699L))
+        assertTrue(StallReopen.pictureHoldCanResume(700L))
     }
 }

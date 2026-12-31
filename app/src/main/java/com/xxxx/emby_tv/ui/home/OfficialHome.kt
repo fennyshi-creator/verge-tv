@@ -50,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -178,6 +179,7 @@ fun OfficialHome(
     fun indexOfId(items: List<BaseItemDto>): Int = items.indexOfFirst { it.id == restoreItemId }.coerceAtLeast(0)
     val posterRestore = posterRows.indexOfFirst { "latest-${it.id}" == restoreRowKey }
     var stageFocus by remember { mutableIntStateOf(0) }
+    val rowHeights = remember { mutableStateMapOf<Int, Int>() }
     val restoreStage = when (restoreRowKey) {
         "resume" -> continueIndex
         "libraries" -> libraryIndex
@@ -340,6 +342,11 @@ fun OfficialHome(
             fun Modifier.stageAnchor(index: Int): Modifier = onGloballyPositioned { coords ->
                 val y = (coords.positionInRoot().y - columnRoot + scroll.value).toInt()
                 stage.record(index, y)
+                if (coords.size.height > 0) rowHeights[index] = coords.size.height
+            }
+            fun rowSpacer(index: Int, fallback: Dp): Dp {
+                val measured = rowHeights[index] ?: 0
+                return if (measured > 0) with(density) { measured.toDp() } else fallback
             }
             Column(
                 Modifier
@@ -394,7 +401,12 @@ fun OfficialHome(
                 }
                 if (showContinue) {
                     if (!HomeComposeWindow.shows(continueIndex, stageFocus, restoreStage)) {
-                        Spacer(Modifier.fillMaxWidth().height(HomeStyle.continueHeight + 48.dp))
+                        Spacer(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(rowSpacer(continueIndex, HomeStyle.continueHeight + 96.dp))
+                                .stageAnchor(continueIndex),
+                        )
                     } else {
                     Column(
                         Modifier
@@ -459,7 +471,12 @@ fun OfficialHome(
                 }
                 if (libraries.isNotEmpty()) {
                     if (!HomeComposeWindow.shows(libraryIndex, stageFocus, restoreStage)) {
-                        Spacer(Modifier.fillMaxWidth().height(HomeStyle.libraryHeight + 48.dp))
+                        Spacer(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(rowSpacer(libraryIndex, HomeStyle.libraryHeight + 96.dp))
+                                .stageAnchor(libraryIndex),
+                        )
                     } else {
                     Column(Modifier.fillMaxWidth().stageAnchor(libraryIndex)) {
                         StageTitle(stringResource(R.string.home_libraries), libraryIndex, stage, scroll)
@@ -503,7 +520,12 @@ fun OfficialHome(
                 }
                 posterRows.forEachIndexed { index, library ->
                     if (!HomeComposeWindow.shows(posterIndex[index], stageFocus, restoreStage)) {
-                        Spacer(Modifier.fillMaxWidth().height(posterCardHeight + 48.dp))
+                        Spacer(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(rowSpacer(posterIndex[index], posterCardHeight + 96.dp))
+                                .stageAnchor(posterIndex[index]),
+                        )
                     } else {
                     Column(Modifier.fillMaxWidth().stageAnchor(posterIndex[index])) {
                         StageTitle(library.name.orEmpty(), posterIndex[index], stage, scroll)

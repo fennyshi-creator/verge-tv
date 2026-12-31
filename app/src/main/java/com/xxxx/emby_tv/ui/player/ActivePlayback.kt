@@ -9,7 +9,7 @@ object ActivePlayback {
     private val lock = Any()
     private var live: FsPlayback? = null
 
-    fun claim(player: FsPlayback) {
+    fun claim(player: FsPlayback): FsPlayback? {
         val previous = synchronized(lock) {
             val old = live
             live = player
@@ -17,7 +17,9 @@ object ActivePlayback {
         }
         if (previous != null && previous !== player && !previous.isReleased) {
             previous.releaseOutput()
+            return previous
         }
+        return null
     }
 
     fun drop(player: FsPlayback) {

@@ -17,6 +17,13 @@ object StallReopen {
     const val PICTURE_HOLD_MS = 700L
 
     /**
+     * A hold pauses the engine, so the frame counter cannot advance.
+     * End the hold after [PICTURE_HOLD_MS] and let playback show whether
+     * the picture can continue. Do not wait for a new frame while paused.
+     */
+    fun pictureHoldCanResume(heldMs: Long): Boolean = heldMs >= PICTURE_HOLD_MS
+
+    /**
      * Audio clock moved and the picture did not. Hold both in the existing
      * pause path. This is not a reopen, and it does not run during seek,
      * user pause, or an ordinary buffer wait.

@@ -1623,6 +1623,8 @@ fun PlayerScreen(
         var stillSince = 0L
         var retries = 0
         var pictureStillSince = 0L
+        var pictureHoldStarted = 0L
+        var pictureHoldUsed = false
         while (isActive) {
             delay(250)
             if (player.isReleased) break
@@ -1634,18 +1636,21 @@ fun PlayerScreen(
                 lastFrames = frames
                 stillSince = 0L
                 pictureStillSince = 0L
+                pictureHoldStarted = 0L
+                pictureHoldUsed = false
                 continue
             }
             if (player.holdingPicture) {
-                if (frames != lastFrames) {
+                // Paused playback does not advance displayedFrameCount.
+                // End the hold on time, then see whether the picture continues.
+                if (pictureHoldStarted == 0L) pictureHoldStarted = now
+                if (pictureStillSince == 0L) pictureStillSince = now
+                if (com.xxxx.emby_tv.ui.player.StallReopen.pictureHoldCanResume(now - pictureHoldStarted)) {
                     player.releasePictureHold()
+                    pictureHoldStarted = 0L
                     lastFrames = frames
                     lastPos = player.currentPosition
-                    pictureStillSince = 0L
-                    stillSince = 0L
-                    continue
                 }
-                if (pictureStillSince == 0L) pictureStillSince = now
                 if (now - pictureStillSince >= com.xxxx.emby_tv.ui.player.StallReopen.WAIT_MS &&
                     retries < FsPlayback.STALL_REOPEN_LIMIT
                 ) {
@@ -1655,6 +1660,7 @@ fun PlayerScreen(
                     player.releasePictureHold()
                     player.reopen(pos.coerceAtLeast(0L))
                     pictureStillSince = now
+                    pictureHoldStarted = 0L
                     stillSince = now
                 }
                 continue
@@ -1704,7 +1710,7 @@ fun PlayerScreen(
             lastFrames = frames
             if (!framesAdvanced && clockAdvanced && hasPlayed) {
                 if (pictureStillSince == 0L) pictureStillSince = now
-                if (com.xxxx.emby_tv.ui.player.StallReopen.pictureHold(
+                if (!pictureHoldUsed && com.xxxx.emby_tv.ui.player.StallReopen.pictureHold(
                         framesAdvanced = false,
                         clockAdvanced = true,
                         frozenLongEnough = now - pictureStillSince >=
@@ -1717,10 +1723,21 @@ fun PlayerScreen(
                     )
                 ) {
                     Log.w("PlayerScreen", "picture frozen while audio continued at $pos")
+                    pictureHoldUsed = true
+                    pictureHoldStarted = now
                     player.holdPicture()
+                } else if (pictureHoldUsed &&
+                    now - pictureStillSince >= com.xxxx.emby_tv.ui.player.StallReopen.WAIT_MS &&
+                    retries < FsPlayback.STALL_REOPEN_LIMIT
+                ) {
+                    retries++
+                    Log.w("PlayerScreen", "picture stayed frozen at $pos, reopening once")
+                    player.reopen(pos.coerceAtLeast(0L).let { if (it > 0L) it else position.coerceAtLeast(0L) })
+                    pictureStillSince = now
                 }
             } else if (framesAdvanced) {
                 pictureStillSince = 0L
+                pictureHoldUsed = false
             }
             if (clockAdvanced || framesAdvanced) {
                 stillSince = 0L

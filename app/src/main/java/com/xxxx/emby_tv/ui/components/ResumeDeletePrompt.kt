@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -60,6 +61,7 @@ fun ResumeDeletePrompt(
     val cancelFocus = remember { FocusRequester() }
     val confirmFocus = remember { FocusRequester() }
     var slot by remember { mutableIntStateOf(0) }
+    var cancelHeld by remember { mutableStateOf(false) }
     val slide by animateDpAsState(
         targetValue = if (slot == 0) 0.dp else SLOT_WIDTH + SLOT_GAP,
         animationSpec = tween(durationMillis = 180),
@@ -125,7 +127,10 @@ fun ResumeDeletePrompt(
                         other = confirmFocus,
                         otherIsRight = true,
                         enabled = !busy,
-                        onFocus = { slot = 0 },
+                        onFocus = {
+                            slot = 0
+                            cancelHeld = true
+                        },
                         onClick = onCancel,
                     )
                     ResumeChoice(
@@ -143,7 +148,7 @@ fun ResumeDeletePrompt(
         }
     }
     LaunchedEffect(Unit) {
-        requestFocusUntilHeld(cancelFocus)
+        requestFocusUntilHeld(cancelFocus, held = { cancelHeld })
     }
     }
 }

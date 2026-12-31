@@ -75,6 +75,9 @@ class FsPlayback(private val appContext: Context) {
     @Volatile private var released = false
     @Volatile private var outputReleased = false
     @Volatile private var pictureHold = false
+    @Volatile private var releaseGeneration = 0
+    @Volatile private var releaseDoneGeneration = 0
+    private val releaseDone = Object()
     @Volatile private var seekInFlight = false
     @Volatile private var seekPictureSince = 0L
     @Volatile private var seekPictureBaseline = -1L
@@ -214,10 +217,11 @@ class FsPlayback(private val appContext: Context) {
         speed: Float = playbackSpeed,
     ) {
         if (released) return
-        ActivePlayback.claim(this)
+        val previous = ActivePlayback.claim(this)
         pictureHold = false
         outputReleased = false
         onEngine {
+            previous?.awaitReleaseFinished()
             val wait = awaitPreviousAudio()
             if (!wait.idle) {
                 dispatchError("${AUDIO_RELEASE}: previous output still closing waitedMs=${wait.waitedMs}")
@@ -237,12 +241,57 @@ class FsPlayback(private val appContext: Context) {
         pictureHold = false
         outputReleased = true
         playWhenReady = false
-        onEngine {
-            val current = engine
-            engine = null
-            detachNative(current)
-            setState(STATE_IDLE)
-            dispatchPlaying(false)
+        val generation = synchronized(releaseDone) {
+            releaseGeneration += 1
+            releaseGeneration
+        }
+        try {
+            commands.execute {
+                try {
+                    if (!released) {
+                        val current = engine
+                        engine = null
+                        detachNative(current)
+                        setState(STATE_IDLE)
+                        dispatchPlaying(false)
+                    }
+                } finally {
+                    markReleaseDone(generation)
+                }
+            }
+        } catch (error: RejectedExecutionException) {
+            Log.w(TAG, "release output queue closed", error)
+            markReleaseDone(generation)
+        }
+    }
+
+    private fun markReleaseDone(generation: Int) {
+        synchronized(releaseDone) {
+            if (generation > releaseDoneGeneration) releaseDoneGeneration = generation
+            releaseDone.notifyAll()
+        }
+    }
+
+    /**
+     * The next open calls this on its own engine thread. It waits until the
+     * previous output has entered release and the audio gate is idle, so a
+     * title left running after Home cannot overlap the next title.
+     */
+    fun awaitReleaseFinished() {
+        val target = releaseGeneration
+        if (target <= 0) return
+        val deadline = System.nanoTime() + BACKGROUND_RELEASE_WAIT_MS * 1_000_000L
+        synchronized(releaseDone) {
+            while (releaseDoneGeneration < target) {
+                val leftMs = (deadline - System.nanoTime()) / 1_000_000L
+                if (leftMs <= 0L) return
+                try {
+                    releaseDone.wait(leftMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return
+                }
+            }
         }
     }
 

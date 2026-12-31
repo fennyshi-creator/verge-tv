@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -256,9 +257,12 @@ fun TvLeadingRow(
             ) {
                 val composeFrom = (windowStart - 1).coerceAtLeast(0)
                 val composeUntil = (windowStart + fullSlots + 2).coerceAtMost(items.size)
+                // Keep the original slide. Dropped leading cards are replaced by
+                // a spacer of the same width, so the focused poster does not jump
+                // when the composed range changes.
                 val windowSlide by animateDpAsState(
                     with(density) {
-                        LeadingPeek.slide(windowStart - composeFrom, insetPx, stridePx).toDp()
+                        LeadingPeek.slide(windowStart, insetPx, stridePx).toDp()
                     },
                     slideSpec,
                     label = "leading-window-slide",
@@ -269,6 +273,11 @@ fun TvLeadingRow(
                         .offset(x = windowSlide),
                     horizontalArrangement = Arrangement.spacedBy(HomeStyle.rowGap),
                 ) {
+                    if (composeFrom > 0) {
+                        Spacer(
+                            Modifier.width(cardWidth * composeFrom + HomeStyle.rowGap * (composeFrom - 1)),
+                        )
+                    }
                     items.forEachIndexed { index, item ->
                         if (index < composeFrom || index >= composeUntil) return@forEachIndexed
                         val active = (rowFocused || forceFocused) && index == focusedIndex
