@@ -65,4 +65,36 @@ class DetailOpeningTest {
         val keep = load.substringAfter("} else {").substringBefore("}")
         assertFalse(keep.contains("getLatestItems"))
     }
+
+    @Test
+    fun posterOpenCutsStraightToDetailAndOtherPagesKeepTheFade() {
+        assertTrue(DetailOpening.cutsFade("home", "media/{mediaId}"))
+        assertTrue(DetailOpening.cutsFade("home", "series/{seriesId}"))
+        assertTrue(DetailOpening.cutsFade("library/{libraryId}?libraryName={libraryName}&type={type}&filter={filter}", "media/{mediaId}"))
+        assertTrue(DetailOpening.cutsFade("browse/{libraryId}?libraryName={libraryName}&type={type}", "series/{seriesId}"))
+        assertTrue(DetailOpening.cutsFade("favorites", "media/{mediaId}"))
+        assertTrue(DetailOpening.cutsFade("search", "series/{seriesId}"))
+        assertTrue(DetailOpening.cutsFade("collection/{boxId}", "media/{mediaId}"))
+        assertTrue(DetailOpening.cutsFade("person/{personId}", "series/{seriesId}"))
+
+        assertFalse(DetailOpening.cutsFade("home", "library/{libraryId}?libraryName={libraryName}&type={type}&filter={filter}"))
+        assertFalse(DetailOpening.cutsFade("home", "search"))
+        assertFalse(DetailOpening.cutsFade("home", "player/{mediaId}?position={position}&source={source}"))
+        assertFalse(DetailOpening.cutsFade("media/{mediaId}", "player/{mediaId}?position={position}&source={source}"))
+        assertFalse(DetailOpening.cutsFade("media/{mediaId}", "media/{mediaId}"))
+        assertFalse(DetailOpening.cutsFade("collections/{libraryId}?libraryName={libraryName}", "collection/{boxId}"))
+        assertFalse(DetailOpening.cutsFade("loading", "home"))
+
+        val activity = projectFile("app/src/main/java/com/xxxx/emby_tv/MainActivity.kt").readText()
+        val enter = activity.substringAfter("enterTransition = {").substringBefore("exitTransition")
+        val exit = activity.substringAfter("exitTransition = {").substringBefore("popEnterTransition")
+        assertTrue(enter.contains("DetailOpening.cutsFade"))
+        assertTrue(enter.contains("EnterTransition.None"))
+        assertTrue(enter.contains("ScreenTransition.enter()"))
+        assertTrue(exit.contains("DetailOpening.cutsFade"))
+        assertTrue(exit.contains("ExitTransition.None"))
+        assertTrue(exit.contains("ScreenTransition.exit()"))
+        assertTrue(activity.contains("popEnterTransition = { ScreenTransition.popEnter() }"))
+        assertTrue(activity.contains("popExitTransition = { ScreenTransition.popExit() }"))
+    }
 }

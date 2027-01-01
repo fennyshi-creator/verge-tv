@@ -31,6 +31,28 @@ object DetailOpening {
 
     fun showsPlaceholder(placeholderDrawn: Boolean, itemReady: Boolean): Boolean =
         !placeholderDrawn || !itemReady
+
+    /**
+     * Opening movie or series detail from a poster list cuts straight to the
+     * detail frame. The 280 ms crossfade stays on every other navigation,
+     * including the trip back from detail.
+     */
+    fun cutsFade(from: String?, to: String?): Boolean =
+        opensMovieOrSeries(to) && posterList(from)
+
+    fun opensMovieOrSeries(route: String?): Boolean =
+        route == "series/{seriesId}" || route == "media/{mediaId}"
+
+    fun posterList(route: String?): Boolean {
+        if (route == null) return false
+        return route == "home" ||
+            route == "favorites" ||
+            route == "search" ||
+            route.startsWith("library/") ||
+            route.startsWith("browse/") ||
+            route.startsWith("collection/") ||
+            route.startsWith("person/")
+    }
 }
 
 /**
