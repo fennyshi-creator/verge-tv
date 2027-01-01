@@ -144,6 +144,9 @@ class ResumeSplashTest {
         assertTrue(startup.contains("Column("))
         assertTrue(startup.contains("StartupMark.GAP_DP"))
         assertFalse(startup.contains("Modifier.offset"))
+        assertFalse(startup.contains("radialGradient"))
+        assertFalse(startup.contains("this.alpha"))
+        assertFalse(startup.contains("GLOW_"))
 
         val activity = projectFile("app/src/main/java/com/xxxx/emby_tv/MainActivity.kt").readText()
         val route = activity.substringAfter("composable(\"loading\")").substringBefore("composable(\"login\")")
@@ -198,8 +201,8 @@ class ResumeSplashTest {
         assertTrue(waiting.contains("!startupCovered"))
         assertFalse(waiting.contains("CircularProgressIndicator"))
         val gradle = projectFile("app/build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionName = \"1.0.55\""))
-        assertTrue(gradle.contains("versionCode = 58"))
+        assertTrue(gradle.contains("versionName = \"1.0.55.4\""))
+        assertTrue(gradle.contains("versionCode = 62"))
     }
 
     @Test

@@ -43,6 +43,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.xxxx.emby_tv.ui.AccountScreen
 import com.xxxx.emby_tv.ui.MediaDetailScreen
+import com.xxxx.emby_tv.ui.detail.DetailOpening
 import com.xxxx.emby_tv.ui.HomeScreen
 import com.xxxx.emby_tv.ui.UpdateScreen
 import com.xxxx.emby_tv.ui.PlaybackSettingsScreen
@@ -157,21 +158,41 @@ fun EmbyTvApp() {
                     navController = navController,
                     startDestination = "loading",
                     enterTransition = {
-                        if (StartupCover.skipsMotion(initialState.destination.route, targetState.destination.route)) {
+                        val from = initialState.destination.route
+                        val to = targetState.destination.route
+                        if (StartupCover.skipsMotion(from, to) || DetailOpening.cutsFade(from, to)) {
                             EnterTransition.None
                         } else {
                             ScreenTransition.enter()
                         }
                     },
                     exitTransition = {
-                        if (StartupCover.skipsMotion(initialState.destination.route, targetState.destination.route)) {
+                        val from = initialState.destination.route
+                        val to = targetState.destination.route
+                        if (StartupCover.skipsMotion(from, to) || DetailOpening.cutsFade(from, to)) {
                             ExitTransition.None
                         } else {
                             ScreenTransition.exit()
                         }
                     },
-                    popEnterTransition = { ScreenTransition.popEnter() },
-                    popExitTransition = { ScreenTransition.popExit() },
+                    popEnterTransition = {
+                        val from = initialState.destination.route
+                        val to = targetState.destination.route
+                        if (DetailOpening.cutsPopFade(from, to)) {
+                            EnterTransition.None
+                        } else {
+                            ScreenTransition.popEnter()
+                        }
+                    },
+                    popExitTransition = {
+                        val from = initialState.destination.route
+                        val to = targetState.destination.route
+                        if (DetailOpening.cutsPopFade(from, to)) {
+                            ExitTransition.None
+                        } else {
+                            ScreenTransition.popExit()
+                        }
+                    },
                 ) {
                     // 凭证检查。标记在 NavHost 之上，这一页本身不另画一份。
                     composable("loading") {

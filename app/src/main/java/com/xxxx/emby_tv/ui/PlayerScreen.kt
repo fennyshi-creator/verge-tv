@@ -61,6 +61,9 @@ import com.xxxx.emby_tv.ui.components.latchedDisplayMs
 import com.xxxx.emby_tv.ui.components.nextSeek
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -703,6 +706,9 @@ fun PlayerScreen(
     }
 
     val player = remember { FsPlayback(context.applicationContext) }
+    var backgroundPositionMs by remember { mutableLongStateOf(-1L) }
+    var releasedForBackground by remember { mutableStateOf(false) }
+    var handedToExternal by remember { mutableStateOf(false) }
 
     fun safeReportMs(
         rawMs: Long,
@@ -867,6 +873,7 @@ fun PlayerScreen(
             }
             return false
         }
+        handedToExternal = true
         if (ZidooHelper.isZidooDevice() && ZidooHelper.isApiAvailable()) {
             return launchZidooPlayer(url)
         }
@@ -1032,22 +1039,28 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(player) {
+        var lastCue: String? = null
+        var cueReady = false
         while (isActive) {
             val lookup = player.currentPosition
             val lookupPts = lookup + subtitleTimeOffsetMs
-            val text = player.subtitleTextAt(lookupPts)
-            overlaySubtitleView.value?.setCues(
-                if (text.isNullOrBlank()) {
-                    emptyList()
-                } else {
-                    listOf(
-                        Cue.Builder()
-                            .setText(text)
-                            .setTextAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
-                            .build()
-                    )
-                }
-            )
+            val text = player.subtitleTextAt(lookupPts).orEmpty()
+            if (!cueReady || text != lastCue) {
+                cueReady = true
+                lastCue = text
+                overlaySubtitleView.value?.setCues(
+                    if (text.isBlank()) {
+                        emptyList()
+                    } else {
+                        listOf(
+                            Cue.Builder()
+                                .setText(text)
+                                .setTextAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+                                .build()
+                        )
+                    }
+                )
+            }
             delay(200)
         }
     }
@@ -1383,10 +1396,18 @@ fun PlayerScreen(
 
             val audio = audioTracks.firstOrNull { it.index == selectedAudioIndex }
             armHdr()
+            val resumeMs = if (backgroundPositionMs >= 0L) {
+                com.xxxx.emby_tv.ui.player.PlaybackBackground.resumePositionMs(
+                    backgroundPositionMs,
+                    startPositionMs,
+                )
+            } else {
+                startPositionMs
+            }
             player.open(
                 url = playbackUrl,
                 headers = playbackHeaders(),
-                startMs = startPositionMs,
+                startMs = resumeMs,
                 passthrough = bitstreamAllowed(),
                 joc = DolbyPassthrough.wantsJoc(audio),
                 speed = playbackSpeed,
@@ -1601,16 +1622,54 @@ fun PlayerScreen(
         var lastFrames = player.displayedFrameCount()
         var stillSince = 0L
         var retries = 0
+        var pictureStillSince = 0L
+        var pictureHoldStarted = 0L
+        var pictureHoldUsed = false
         while (isActive) {
-            delay(500)
+            delay(250)
             if (player.isReleased) break
             val now = System.currentTimeMillis()
             val frames = player.displayedFrameCount()
             val seekWait = player.seekPictureWait(frames, now)
+            if (releasedForBackground || handedToExternal) {
+                lastPos = player.currentPosition
+                lastFrames = frames
+                stillSince = 0L
+                pictureStillSince = 0L
+                pictureHoldStarted = 0L
+                pictureHoldUsed = false
+                continue
+            }
+            if (player.holdingPicture) {
+                // Paused playback does not advance displayedFrameCount.
+                // End the hold on time, then see whether the picture continues.
+                if (pictureHoldStarted == 0L) pictureHoldStarted = now
+                if (pictureStillSince == 0L) pictureStillSince = now
+                if (com.xxxx.emby_tv.ui.player.StallReopen.pictureHoldCanResume(now - pictureHoldStarted)) {
+                    player.releasePictureHold()
+                    pictureHoldStarted = 0L
+                    lastFrames = frames
+                    lastPos = player.currentPosition
+                }
+                if (now - pictureStillSince >= com.xxxx.emby_tv.ui.player.StallReopen.WAIT_MS &&
+                    retries < FsPlayback.STALL_REOPEN_LIMIT
+                ) {
+                    retries++
+                    val pos = player.currentPosition.takeIf { it > 0L } ?: position
+                    Log.w("PlayerScreen", "picture stayed frozen at $pos, reopening once")
+                    player.releasePictureHold()
+                    player.reopen(pos.coerceAtLeast(0L))
+                    pictureStillSince = now
+                    pictureHoldStarted = 0L
+                    stillSince = now
+                }
+                continue
+            }
             if (!player.playWhenReady || userPaused) {
                 lastPos = player.currentPosition
                 lastFrames = frames
                 stillSince = 0L
+                pictureStillSince = 0L
                 continue
             }
             if (seekWait.waiting) {
@@ -1629,7 +1688,7 @@ fun PlayerScreen(
                     val pos = player.currentPosition
                     Log.w("PlayerScreen", "seek produced no picture at $pos, reopening once")
                     player.clearSeekPictureWait()
-                    player.reopen(pos)
+                    player.reopen(pos.coerceAtLeast(0L).let { if (it > 0L) it else position.coerceAtLeast(0L) })
                     stillSince = now
                 }
                 continue
@@ -1641,6 +1700,7 @@ fun PlayerScreen(
                 lastPos = player.currentPosition
                 lastFrames = frames
                 stillSince = 0L
+                pictureStillSince = 0L
                 continue
             }
             val pos = player.currentPosition
@@ -1648,6 +1708,37 @@ fun PlayerScreen(
             val framesAdvanced = frames != lastFrames
             lastPos = pos
             lastFrames = frames
+            if (!framesAdvanced && clockAdvanced && hasPlayed) {
+                if (pictureStillSince == 0L) pictureStillSince = now
+                if (!pictureHoldUsed && com.xxxx.emby_tv.ui.player.StallReopen.pictureHold(
+                        framesAdvanced = false,
+                        clockAdvanced = true,
+                        frozenLongEnough = now - pictureStillSince >=
+                            com.xxxx.emby_tv.ui.player.StallReopen.PICTURE_HOLD_MS,
+                        playRequested = true,
+                        userPaused = false,
+                        seeking = player.seeking || seekWait.waiting,
+                        buffering = player.playbackState == FsPlayback.STATE_BUFFERING || seekFeedback,
+                        hasPicture = frames > 0L,
+                    )
+                ) {
+                    Log.w("PlayerScreen", "picture frozen while audio continued at $pos")
+                    pictureHoldUsed = true
+                    pictureHoldStarted = now
+                    player.holdPicture()
+                } else if (pictureHoldUsed &&
+                    now - pictureStillSince >= com.xxxx.emby_tv.ui.player.StallReopen.WAIT_MS &&
+                    retries < FsPlayback.STALL_REOPEN_LIMIT
+                ) {
+                    retries++
+                    Log.w("PlayerScreen", "picture stayed frozen at $pos, reopening once")
+                    player.reopen(pos.coerceAtLeast(0L).let { if (it > 0L) it else position.coerceAtLeast(0L) })
+                    pictureStillSince = now
+                }
+            } else if (framesAdvanced) {
+                pictureStillSince = 0L
+                pictureHoldUsed = false
+            }
             if (clockAdvanced || framesAdvanced) {
                 stillSince = 0L
                 if (clockAdvanced) retries = 0
@@ -1669,7 +1760,7 @@ fun PlayerScreen(
             ) {
                 retries++
                 Log.w("PlayerScreen", "playback stalled at $pos, reopening once")
-                player.reopen(pos)
+                player.reopen(pos.coerceAtLeast(0L).let { if (it > 0L) it else position.coerceAtLeast(0L) })
                 stillSince = now
             }
         }
@@ -1826,6 +1917,59 @@ fun PlayerScreen(
         }
     }
 
+    // Home and any other stop release the engine and remember the position.
+    // Seek does not stop the activity, so a held seek stays on the mute path.
+    // Returning from an external player keeps the previous handoff and does not
+    // start the built-in player underneath it.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val positionNow = rememberUpdatedState(position)
+    val userPausedNow = rememberUpdatedState(userPaused)
+    val handedToExternalNow = rememberUpdatedState(handedToExternal)
+    val selectedAudioNow = rememberUpdatedState(selectedAudioIndex)
+    val audioTracksNow = rememberUpdatedState(audioTracks)
+    val speedNow = rememberUpdatedState(playbackSpeed)
+    DisposableEffect(lifecycleOwner, player, videoUrl) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (handedToExternalNow.value || player.isReleased) return@LifecycleEventObserver
+                    backgroundPositionMs = com.xxxx.emby_tv.ui.player.PlaybackBackground.rememberPositionMs(
+                        player.currentPosition,
+                        positionNow.value,
+                    )
+                    releasedForBackground = true
+                    player.releaseOutput()
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (!releasedForBackground || handedToExternalNow.value || player.isReleased) {
+                        return@LifecycleEventObserver
+                    }
+                    val url = videoUrl ?: player.url ?: return@LifecycleEventObserver
+                    releasedForBackground = false
+                    val resumeMs = com.xxxx.emby_tv.ui.player.PlaybackBackground.resumePositionMs(
+                        backgroundPositionMs,
+                        positionNow.value,
+                    )
+                    val audio = audioTracksNow.value.firstOrNull { it.index == selectedAudioNow.value }
+                    player.open(
+                        url = url,
+                        headers = playbackHeaders(),
+                        startMs = resumeMs,
+                        passthrough = bitstreamAllowed(),
+                        joc = com.xxxx.emby_tv.ui.player.DolbyPassthrough.wantsJoc(audio),
+                        speed = speedNow.value,
+                    )
+                    val paused = userPausedNow.value
+                    player.playWhenReady = !paused
+                    if (!paused) player.play()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     // 退出播放页时上报停止（与播放器实例重建解耦，音频自动恢复重建时不会误报）。
     // 先读播放器自己的位置再释放，返回键不等这次释放。
     DisposableEffect(Unit) {
@@ -1839,10 +1983,11 @@ fun PlayerScreen(
             }
             val finished = player.playbackState == FsPlayback.STATE_ENDED ||
                 (measured > 5_000L && exitMs >= measured - 5_000L)
+            val reportMs = if (exitMs > 0L) exitMs else backgroundPositionMs.coerceAtLeast(0L)
             playerViewModel.reportStopped(
                 mediaId = mediaId,
                 media = media,
-                position = safeReportMs(exitMs, naturalEnd = finished, measuredDurationMs = measured),
+                position = safeReportMs(reportMs, naturalEnd = finished, measuredDurationMs = measured),
                 selectedSubtitleIndex = selectedSubtitleIndex,
                 selectedAudioIndex = selectedAudioIndex,
                 playbackRate = playbackSpeed

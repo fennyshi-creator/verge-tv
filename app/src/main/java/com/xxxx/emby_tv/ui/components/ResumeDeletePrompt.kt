@@ -19,8 +19,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -38,6 +40,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import com.xxxx.emby_tv.R
@@ -57,18 +61,30 @@ fun ResumeDeletePrompt(
     val cancelFocus = remember { FocusRequester() }
     val confirmFocus = remember { FocusRequester() }
     var slot by remember { mutableIntStateOf(0) }
+    var cancelHeld by remember { mutableStateOf(false) }
     val slide by animateDpAsState(
         targetValue = if (slot == 0) 0.dp else SLOT_WIDTH + SLOT_GAP,
         animationSpec = tween(durationMillis = 180),
         label = "resume-delete-selection",
     )
+    Dialog(
+        onDismissRequest = { if (!busy) onCancel() },
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
     BackHandler {
         if (!busy) onCancel()
     }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.38f)),
+            .background(Color.Black.copy(alpha = 0.38f))
+            .onPreviewKeyEvent { event ->
+                event.key == Key.DirectionUp || event.key == Key.DirectionDown
+            },
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -111,7 +127,10 @@ fun ResumeDeletePrompt(
                         other = confirmFocus,
                         otherIsRight = true,
                         enabled = !busy,
-                        onFocus = { slot = 0 },
+                        onFocus = {
+                            slot = 0
+                            cancelHeld = true
+                        },
                         onClick = onCancel,
                     )
                     ResumeChoice(
@@ -129,10 +148,8 @@ fun ResumeDeletePrompt(
         }
     }
     LaunchedEffect(Unit) {
-        try {
-            cancelFocus.requestFocus()
-        } catch (_: Exception) {
-        }
+        requestFocusUntilHeld(cancelFocus, held = { cancelHeld })
+    }
     }
 }
 
@@ -154,7 +171,15 @@ private fun ResumeChoice(
             .height(SLOT_HEIGHT)
             .focusRequester(requester)
             .focusProperties {
-                if (otherIsRight) right = other else left = other
+                up = FocusRequester.Cancel
+                down = FocusRequester.Cancel
+                if (otherIsRight) {
+                    left = FocusRequester.Cancel
+                    right = other
+                } else {
+                    left = other
+                    right = FocusRequester.Cancel
+                }
             }
             .onFocusChanged { if (it.isFocused) onFocus() }
             .onPreviewKeyEvent { event ->

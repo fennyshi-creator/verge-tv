@@ -74,12 +74,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
         HomeLaunch.start(
             viewModelScope,
-            loadContent = { loadHomeContent() },
+            loadContent = { loadHomeContent(refreshLatest = visit != CollectionRefresh.Visit.Return || libraryLatestItems == null) },
             warmCollections = warm,
         )
     }
 
-    private suspend fun loadHomeContent() {
+    private suspend fun loadHomeContent(refreshLatest: Boolean) {
         isLoading = true
         errorMessage = null
 
@@ -89,20 +89,27 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     try { repository.getResumeItems() }
                     catch (e: Exception) { errorMessage = e.message; emptyList() }
                 }
-                val latestDeferred = async {
-                    try { repository.getLatestItems() }
-                    catch (e: Exception) { errorMessage = e.message; emptyList() }
+                if (refreshLatest) {
+                    val latestDeferred = async {
+                        try { repository.getLatestItems() }
+                        catch (e: Exception) { errorMessage = e.message; emptyList() }
+                    }
+                    resumeItems = resumeDeferred.await()
+                    libraryLatestItems = latestDeferred.await()
+                } else {
+                    // Returning to home, including from playback: keep the latest
+                    // rows already on screen. Only continue-watching is fetched again.
+                    resumeItems = resumeDeferred.await()
                 }
-
-                resumeItems = resumeDeferred.await()
-                libraryLatestItems = latestDeferred.await()
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             if (errorMessage == null) errorMessage = e.message
-            resumeItems = emptyList()
-            libraryLatestItems = emptyList()
+            if (refreshLatest) {
+                resumeItems = emptyList()
+                libraryLatestItems = emptyList()
+            }
         } finally {
             isLoading = false
         }
