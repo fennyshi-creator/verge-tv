@@ -144,6 +144,9 @@ class ResumeSplashTest {
         assertTrue(startup.contains("Column("))
         assertTrue(startup.contains("StartupMark.GAP_DP"))
         assertFalse(startup.contains("Modifier.offset"))
+        assertFalse(startup.contains("radialGradient"))
+        assertFalse(startup.contains("this.alpha"))
+        assertFalse(startup.contains("GLOW_"))
 
         val activity = projectFile("app/src/main/java/com/xxxx/emby_tv/MainActivity.kt").readText()
         val route = activity.substringAfter("composable(\"loading\")").substringBefore("composable(\"login\")")

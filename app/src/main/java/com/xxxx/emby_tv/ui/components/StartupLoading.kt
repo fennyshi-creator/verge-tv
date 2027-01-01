@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -37,7 +36,8 @@ import com.xxxx.emby_tv.R
 /**
  * Startup route and the home wait. The approved mark is the smaller one: on a
  * 960dp-wide TV the triangle is about 92dp wide, with "Verge" 16dp under it.
- * Logo, glow, and word ease together over 1.8 seconds. The scale change stays slight.
+ * The mark stays fully opaque. A slight scale eases over 1.8 seconds.
+ * No glow and no alpha wash, so the triangle stays clean on the dark field.
  *
  * The bitmap is drawable-nodpi/verge_mark.png, a tight crop of the triangle.
  * nodpi keeps Android from density-scaling it into a blur.
@@ -48,14 +48,9 @@ object StartupMark {
     const val CYCLE_MS = 1800
     const val SCALE_MIN = 0.97f
     const val SCALE_MAX = 1f
-    const val ALPHA_MIN = 0.58f
-    const val ALPHA_MAX = 1f
-    const val GLOW_MIN = 0.22f
-    const val GLOW_MAX = 0.72f
     const val GLYPH_WIDTH_DP = 92
     const val GAP_DP = 16
     const val WORD_SP = 24
-    const val GLOW_FRACTION = 1.4f
 
     /** drawable-nodpi/verge_mark.png, cropped from the launcher triangle. */
     const val BITMAP_W = 512
@@ -87,9 +82,7 @@ fun StartupLoading(modifier: Modifier = Modifier) {
         ),
         label = "breath",
     )
-    val alpha = StartupMark.ALPHA_MIN + (StartupMark.ALPHA_MAX - StartupMark.ALPHA_MIN) * breath
     val scale = StartupMark.SCALE_MIN + (StartupMark.SCALE_MAX - StartupMark.SCALE_MIN) * breath
-    val glow = StartupMark.GLOW_MIN + (StartupMark.GLOW_MAX - StartupMark.GLOW_MIN) * breath
     val imageWidth = StartupMark.imageWidthDp().dp
     val imageHeight = StartupMark.imageHeightDp().dp
     Box(
@@ -103,24 +96,10 @@ fun StartupLoading(modifier: Modifier = Modifier) {
             modifier = Modifier.graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                this.alpha = alpha
                 transformOrigin = TransformOrigin.Center
             },
         ) {
             Box(Modifier.size(imageWidth, imageHeight), contentAlignment = Alignment.Center) {
-                Box(
-                    Modifier
-                        .size(imageWidth * StartupMark.GLOW_FRACTION)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(
-                                    Color(0xFFE24B8C).copy(alpha = glow),
-                                    Color(0xFF9A4AA8).copy(alpha = glow * 0.5f),
-                                    Color.Transparent,
-                                ),
-                            ),
-                        ),
-                )
                 Image(
                     bitmap = ImageBitmap.imageResource(R.drawable.verge_mark),
                     contentDescription = "Verge",

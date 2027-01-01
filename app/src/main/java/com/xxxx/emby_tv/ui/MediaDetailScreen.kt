@@ -23,6 +23,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Brush
@@ -39,11 +43,15 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.TextUnitType
 import coil3.compose.SubcomposeAsyncImage
 import com.xxxx.emby_tv.data.repository.EmbyRepository
+import com.xxxx.emby_tv.ui.detail.DetailConfirmGate
+import com.xxxx.emby_tv.ui.detail.DetailOpening
+import com.xxxx.emby_tv.ui.detail.DetailOpeningFrame
 import com.xxxx.emby_tv.ui.detail.MovieDetailConnected
 import com.xxxx.emby_tv.ui.detail.SeriesDetailConnected
 import com.xxxx.emby_tv.ui.viewmodel.DetailViewModel
 import com.xxxx.emby_tv.util.ErrorHandler
 import kotlinx.coroutines.delay
+import androidx.compose.runtime.withFrameNanos
 
 @Composable
 fun MediaDetailScreen(
@@ -67,6 +75,11 @@ fun MediaDetailScreen(
     val mediaInfo = detailViewModel.mediaInfo?.takeIf { it.id == seriesId }
         ?: com.xxxx.emby_tv.ui.detail.DetailPreviewStore.seed(seriesId)
     val playButtonFocusRequester = remember { FocusRequester() }
+    var placeholderDrawn by remember(seriesId) { mutableStateOf(false) }
+    val confirmGate = remember(seriesId) { DetailConfirmGate() }
+    val openingFocus = remember(seriesId) { FocusRequester() }
+    val readyItem = mediaInfo
+    val showPlaceholder = DetailOpening.showsPlaceholder(placeholderDrawn, readyItem != null)
 
     // Series Data State
     var seasons by remember { mutableStateOf<List<BaseItemDto>?>(null) }
@@ -76,6 +89,26 @@ fun MediaDetailScreen(
 
     LaunchedEffect(seriesId) {
         detailViewModel.loadMediaInfo(seriesId)
+    }
+
+    // Draw the light frame first. The seed must not pull the full page into
+    // this first composition, or a slow TV stays on the poster until that
+    // page finishes and a second OK lands on Play.
+    LaunchedEffect(seriesId) {
+        withFrameNanos { }
+        placeholderDrawn = true
+    }
+
+    LaunchedEffect(showPlaceholder, seriesId) {
+        if (showPlaceholder) {
+            try {
+                openingFocus.requestFocus()
+            } catch (_: Exception) {
+            }
+        } else {
+            withFrameNanos { }
+            confirmGate.markContentDrawn()
+        }
     }
 
     LaunchedEffect(mediaInfo) {
@@ -112,14 +145,20 @@ fun MediaDetailScreen(
         }
     }
 
-    if (mediaInfo == null) {
-        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF100E0C))) {
-            Column(Modifier.padding(horizontal = 48.dp, vertical = 72.dp)) {
-                com.xxxx.emby_tv.ui.motion.BreathingBlock(Modifier.width(280.dp).height(36.dp))
-                com.xxxx.emby_tv.ui.motion.BreathingLines()
-            }
-        }
-    } else if (mediaInfo.isSeries) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                confirmGate.consume(event.type, event.key)
+            },
+    ) {
+    if (showPlaceholder || readyItem == null) {
+        DetailOpeningFrame(
+            Modifier
+                .focusRequester(openingFocus)
+                .focusable(),
+        )
+    } else if (readyItem.isSeries) {
         SeriesDetailConnected(
             detailViewModel = detailViewModel,
             serverUrl = serverUrl,
@@ -130,7 +169,7 @@ fun MediaDetailScreen(
             onOpenMovie = onOpenMovie,
             onOpenPerson = onOpenPerson,
         )
-    } else if (mediaInfo.type == "Movie") {
+    } else if (readyItem.type == "Movie") {
         MovieDetailConnected(
             detailViewModel = detailViewModel,
             serverUrl = serverUrl,
@@ -144,6 +183,7 @@ fun MediaDetailScreen(
             onOpenPerson = onOpenPerson,
         )
     } else {
+        val mediaInfo = readyItem
         // Construct Backdrop URL
         val backdropTags = mediaInfo.backdropImageTags
         val parentBackdropTags = mediaInfo.parentBackdropImageTags
@@ -509,6 +549,7 @@ fun MediaDetailScreen(
                 Spacer(modifier = Modifier.height(48.dp))
             }
         }
+    }
     }
 }
 
