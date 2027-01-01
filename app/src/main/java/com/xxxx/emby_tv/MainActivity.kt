@@ -175,8 +175,24 @@ fun EmbyTvApp() {
                             ScreenTransition.exit()
                         }
                     },
-                    popEnterTransition = { ScreenTransition.popEnter() },
-                    popExitTransition = { ScreenTransition.popExit() },
+                    popEnterTransition = {
+                        val from = initialState.destination.route
+                        val to = targetState.destination.route
+                        if (DetailOpening.cutsPopFade(from, to)) {
+                            EnterTransition.None
+                        } else {
+                            ScreenTransition.popEnter()
+                        }
+                    },
+                    popExitTransition = {
+                        val from = initialState.destination.route
+                        val to = targetState.destination.route
+                        if (DetailOpening.cutsPopFade(from, to)) {
+                            ExitTransition.None
+                        } else {
+                            ScreenTransition.popExit()
+                        }
+                    },
                 ) {
                     // 凭证检查。标记在 NavHost 之上，这一页本身不另画一份。
                     composable("loading") {

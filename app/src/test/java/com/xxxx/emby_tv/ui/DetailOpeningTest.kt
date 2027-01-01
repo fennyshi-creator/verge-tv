@@ -81,7 +81,6 @@ class DetailOpeningTest {
         assertFalse(DetailOpening.cutsFade("home", "search"))
         assertFalse(DetailOpening.cutsFade("home", "player/{mediaId}?position={position}&source={source}"))
         assertFalse(DetailOpening.cutsFade("media/{mediaId}", "player/{mediaId}?position={position}&source={source}"))
-        assertFalse(DetailOpening.cutsFade("media/{mediaId}", "media/{mediaId}"))
         assertFalse(DetailOpening.cutsFade("collections/{libraryId}?libraryName={libraryName}", "collection/{boxId}"))
         assertFalse(DetailOpening.cutsFade("loading", "home"))
 
@@ -94,7 +93,45 @@ class DetailOpeningTest {
         assertTrue(exit.contains("DetailOpening.cutsFade"))
         assertTrue(exit.contains("ExitTransition.None"))
         assertTrue(exit.contains("ScreenTransition.exit()"))
-        assertTrue(activity.contains("popEnterTransition = { ScreenTransition.popEnter() }"))
-        assertTrue(activity.contains("popExitTransition = { ScreenTransition.popExit() }"))
+        val popEnter = activity.substringAfter("popEnterTransition = {").substringBefore("popExitTransition")
+        val popExit = activity.substringAfter("popExitTransition = {").substringBefore("composable(\"loading\")")
+        assertTrue(popEnter.contains("DetailOpening.cutsPopFade"))
+        assertTrue(popEnter.contains("EnterTransition.None"))
+        assertTrue(popEnter.contains("ScreenTransition.popEnter()"))
+        assertTrue(popExit.contains("DetailOpening.cutsPopFade"))
+        assertTrue(popExit.contains("ExitTransition.None"))
+        assertTrue(popExit.contains("ScreenTransition.popExit()"))
+    }
+
+    @Test
+    fun detailToDetailCutsForwardAndOnPop() {
+        val media = "media/{mediaId}"
+        val series = "series/{seriesId}"
+        assertTrue(DetailOpening.cutsFade(media, media))
+        assertTrue(DetailOpening.cutsFade(media, series))
+        assertTrue(DetailOpening.cutsFade(series, media))
+        assertTrue(DetailOpening.cutsFade(series, series))
+
+        assertTrue(DetailOpening.cutsPopFade(media, media))
+        assertTrue(DetailOpening.cutsPopFade(media, series))
+        assertTrue(DetailOpening.cutsPopFade(series, media))
+        assertTrue(DetailOpening.cutsPopFade(series, series))
+    }
+
+    @Test
+    fun poppingDetailBackToAListKeepsTheFade() {
+        val media = "media/{mediaId}"
+        val series = "series/{seriesId}"
+        assertFalse(DetailOpening.cutsPopFade(media, "home"))
+        assertFalse(DetailOpening.cutsPopFade(series, "home"))
+        assertFalse(DetailOpening.cutsPopFade(media, "library/{libraryId}?libraryName={libraryName}&type={type}&filter={filter}"))
+        assertFalse(DetailOpening.cutsPopFade(series, "browse/{libraryId}?libraryName={libraryName}&type={type}"))
+        assertFalse(DetailOpening.cutsPopFade(media, "favorites"))
+        assertFalse(DetailOpening.cutsPopFade(series, "search"))
+        assertFalse(DetailOpening.cutsPopFade(media, "collection/{boxId}"))
+        assertFalse(DetailOpening.cutsPopFade(series, "person/{personId}"))
+        assertFalse(DetailOpening.cutsPopFade("player/{mediaId}?position={position}&source={source}", media))
+        assertFalse(DetailOpening.cutsFade("home", "library/{libraryId}?libraryName={libraryName}&type={type}&filter={filter}"))
+        assertTrue(DetailOpening.cutsFade("home", media))
     }
 }

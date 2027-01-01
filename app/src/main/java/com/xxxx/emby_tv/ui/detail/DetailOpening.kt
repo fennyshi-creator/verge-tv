@@ -33,12 +33,19 @@ object DetailOpening {
         !placeholderDrawn || !itemReady
 
     /**
-     * Opening movie or series detail from a poster list cuts straight to the
-     * detail frame. The 280 ms crossfade stays on every other navigation,
-     * including the trip back from detail.
+     * Opening movie or series detail from a poster list, or from another
+     * movie or series detail, cuts straight to the detail frame.
+     * The 280 ms crossfade stays on every other forward navigation.
      */
     fun cutsFade(from: String?, to: String?): Boolean =
-        opensMovieOrSeries(to) && posterList(from)
+        opensMovieOrSeries(to) && (posterList(from) || opensMovieOrSeries(from))
+
+    /**
+     * Popping from one movie or series detail back to another movie or series
+     * detail also cuts. Popping from detail to home or a list keeps the fade.
+     */
+    fun cutsPopFade(from: String?, to: String?): Boolean =
+        opensMovieOrSeries(from) && opensMovieOrSeries(to)
 
     fun opensMovieOrSeries(route: String?): Boolean =
         route == "series/{seriesId}" || route == "media/{mediaId}"
